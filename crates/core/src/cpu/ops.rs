@@ -1,4 +1,10 @@
-//! The instructions, by opcode.
+//! The instructions, by opcode, as sequences of microcode lines.
+//!
+//! Each instruction runs the lines of its routine in the 8086's microcode
+//! ROM, one clock each, with the extra clocks the hardware adds for taken
+//! jumps, calls and returns, and for waiting on the queue and the bus. The
+//! hex numbers are ROM addresses from reenigne's disassembly of the
+//! microcode; they are shown in the teaching views.
 
 use super::Cpu;
 use super::alu::{AluOp, Width};
@@ -9,430 +15,722 @@ use crate::regs::{Reg16, SegReg, flag::*};
 impl<B: Bus> Cpu<B> {
     pub(super) fn execute(&mut self, op: u8) {
         match op {
-            // ALU r/m,reg / reg,r/m / acc,imm
+            // ALU r/m,reg and reg,r/m (008-00B)
+            0x00..=0x3F if op & 7 < 4 => {
+                let alu = AluOp::from_index(op >> 3);
+                let w = Width::from_w(op);
+                let mut m = self.modrm();
+                let v = self.ea(&mut m, w, true);
+                let to_reg = op & 2 != 0;
+                let r = self.get_reg(m.reg, w);
+                let (a, b) = if to_reg { (r, v) } else { (v, r) };
+                self.line(0x008);
+                let writes = alu != AluOp::Cmp;
+                self.line_wb_nx(0x009, &m, writes && !to_reg);
+                let res = self.alu(alu, w, a, b);
+                if !writes {
+                    self.rni(0x00a);
+                } else if to_reg {
+                    self.set_reg(m.reg, w, res);
+                    self.rni(0x00a);
+                } else {
+                    self.wb_rni(0x00a, &m, w, res);
+                }
+            }
+            // ALU acc,imm (018-01B)
             0x00..=0x3F if op & 7 < 6 => {
                 let alu = AluOp::from_index(op >> 3);
                 let w = Width::from_w(op);
-                match op & 7 {
-                    0..=3 => {
-                        let m = self.modrm();
-                        let to_reg = op & 2 != 0;
-                        let r = self.get_reg(m.reg, w);
-                        let v = self.get_rm(&m, w);
-                        let (a, b) = if to_reg { (r, v) } else { (v, r) };
-                        self.clk(if m.is_reg() { 2 } else { 1 });
-                        let res = self.alu(alu, w, a, b);
-                        if alu != AluOp::Cmp {
-                            if to_reg {
-                                self.set_reg(m.reg, w, res);
-                            } else {
-                                self.set_rm(&m, w, res);
-                            }
-                        }
-                    }
-                    _ => {
-                        let imm = self.imm(w);
-                        let a = self.get_reg(0, w);
-                        self.clk(1);
-                        let res = self.alu(alu, w, a, imm);
-                        if alu != AluOp::Cmp {
-                            self.set_reg(0, w, res);
-                        }
-                    }
+                let imm = self.imm(0x018, w);
+                let a = self.get_reg(0, w);
+                self.line_nx(0x01a);
+                let res = self.alu(alu, w, a, imm);
+                if alu != AluOp::Cmp {
+                    self.set_reg(0, w, res);
                 }
+                self.rni(0x01b);
             }
+            // PUSH sr (02C-02F)
             0x06 | 0x0E | 0x16 | 0x1E => {
                 let s = self.regs.seg(SegReg::from_index(op >> 3));
-                self.clk(3);
-                self.push(s);
+                self.push_rni(0x02c, s);
             }
+            // POP sr (038-03A). POP CS loads CS without emptying the queue.
             0x07 | 0x0F | 0x17 | 0x1F => {
-                let v = self.pop();
-                let s = SegReg::from_index(op >> 3);
-                self.regs.set_seg(s, v);
+                let v = self.pop_line(0x038);
+                self.line_nx(0x039);
+                self.regs.set_seg(SegReg::from_index(op >> 3), v);
                 self.eu.inhibit = true;
-                if s == SegReg::CS {
-                    let ip = self.ip();
-                    self.jump(ip);
+                self.rni(0x03a);
+            }
+            // DAA, DAS (144-147)
+            0x27 | 0x2F => {
+                self.line(0x144);
+                self.line(0x145);
+                self.line_nx(0x146);
+                if op == 0x27 {
+                    self.daa();
+                } else {
+                    self.das();
+                }
+                self.rni(0x147);
+            }
+            // AAA, AAS (148-14F)
+            0x37 | 0x3F => {
+                self.line(0x148);
+                self.line(0x149);
+                self.line(0x14a);
+                let adjust = if op == 0x37 { self.aaa() } else { self.aas() };
+                self.line(0x14b);
+                if op & 8 != 0 {
+                    self.pen();
+                } else {
+                    self.line(0x14c);
+                }
+                self.line(0x14d);
+                if adjust {
+                    self.rni(0x14e);
+                } else {
+                    self.pen();
+                    self.rni(0x14f);
                 }
             }
-            0x27 => self.daa(),
-            0x2F => self.das(),
-            0x37 => self.aaa(),
-            0x3F => self.aas(),
+            // INC/DEC r16 (17C-17D)
             0x40..=0x4F => {
                 let r = op & 7;
                 let v = self.get_reg(r, Width::Word);
+                self.line_nx(0x17c);
                 let v = if op < 0x48 {
                     self.inc(Width::Word, v)
                 } else {
                     self.dec(Width::Word, v)
                 };
                 self.set_reg(r, Width::Word, v);
-                self.clk(1);
+                self.rni(0x17d);
             }
+            // PUSH r16 (028-02B). PUSH SP pushes SP after the decrement.
             0x50..=0x57 => {
-                self.clk(3);
-                // PUSH SP pushes the value SP has after the decrement.
-                if op == 0x54 {
-                    self.regs.sp = self.regs.sp.wrapping_sub(2);
-                    let sp = self.regs.sp;
-                    self.write(SegReg::SS, sp, Width::Word, sp);
-                } else {
-                    let v = self.get_reg(op & 7, Width::Word);
-                    self.push(v);
-                }
+                self.line(0x028);
+                self.line(0x029);
+                self.regs.sp = self.regs.sp.wrapping_sub(2);
+                self.line(0x02a);
+                let v = self.get_reg(op & 7, Width::Word);
+                let sp = self.regs.sp;
+                self.wr_rni(0x02b, SegReg::SS, sp, Width::Word, v);
             }
+            // POP r16 (034-036)
             0x58..=0x5F => {
-                let v = self.pop();
+                let v = self.pop_line(0x034);
+                self.line_nx(0x035);
                 self.set_reg(op & 7, Width::Word, v);
+                self.rni(0x036);
             }
-            // 60-6F are aliases of 70-7F on the 8086.
+            // Jcc (0E8-0EA). 60-6F are aliases of 70-7F on the 8086.
             0x60..=0x7F => {
-                let rel = self.q_byte() as i8 as u16;
+                let rel = self.line_q(0x0e8) as i8 as u16;
                 if self.condition(op & 0xF) {
+                    self.line(0x0e9);
+                    self.pen();
                     self.rel_jump(rel);
-                }
-            }
-            0x80..=0x83 => {
-                let m = self.modrm();
-                let w = Width::from_w(op);
-                let imm = if op == 0x83 {
-                    self.tick();
-                    self.q_byte() as i8 as u16
                 } else {
-                    self.tick();
-                    self.imm(w)
-                };
-                let a = self.get_rm(&m, w);
-                let alu = AluOp::from_index(m.reg);
-                self.clk(1);
-                let res = self.alu(alu, w, a, imm);
-                if alu != AluOp::Cmp {
-                    self.set_rm(&m, w, res);
+                    self.line(0x0e9);
+                    self.rni(0x0ea);
                 }
             }
+            // ALU r/m,imm (00C-010)
+            0x80..=0x83 => {
+                let w = Width::from_w(op);
+                let mut m = self.modrm();
+                let a = self.ea(&mut m, w, true);
+                let imm = if op == 0x83 {
+                    let v = self.line_q(0x00c) as i8 as u16;
+                    self.pen();
+                    v
+                } else {
+                    self.imm(0x00c, w)
+                };
+                let alu = AluOp::from_index(m.reg);
+                let writes = alu != AluOp::Cmp;
+                // Unlike 009, this line has no NX with a memory operand even
+                // for CMP.
+                self.line_wb_nx(0x00e, &m, true);
+                let res = self.alu(alu, w, a, imm);
+                if writes {
+                    self.wb_rni(0x00f, &m, w, res);
+                } else {
+                    self.rni(0x00f);
+                }
+            }
+            // TEST r/m,reg (094-096)
             0x84 | 0x85 => {
                 let w = Width::from_w(op);
-                let m = self.modrm();
-                let a = self.get_rm(&m, w);
+                let mut m = self.modrm();
+                let a = self.ea(&mut m, w, true);
                 let b = self.get_reg(m.reg, w);
-                self.clk(1);
+                self.line(0x094);
+                self.line_nx(0x095);
                 self.logic(w, a & b);
+                self.rni(0x096);
             }
+            // XCHG r/m,reg (0A4-0A8)
             0x86 | 0x87 => {
                 let w = Width::from_w(op);
-                let m = self.modrm();
-                let a = self.get_rm(&m, w);
+                let mut m = self.modrm();
+                let a = self.ea(&mut m, w, true);
                 let b = self.get_reg(m.reg, w);
-                self.clk(2);
+                self.line(0x0a4);
+                self.line(0x0a5);
+                self.line_wb_nx(0x0a6, &m, true);
                 self.set_reg(m.reg, w, a);
-                self.set_rm(&m, w, b);
+                self.wb_rni(0x0a7, &m, w, b);
             }
-            0x88..=0x8B => {
+            // MOV r/m,reg (000-002)
+            0x88 | 0x89 => {
                 let w = Width::from_w(op);
-                let m = self.modrm();
-                if op & 2 != 0 {
-                    let v = self.get_rm(&m, w);
-                    self.set_reg(m.reg, w, v);
-                } else {
-                    let v = self.get_reg(m.reg, w);
-                    self.set_rm(&m, w, v);
-                }
-                self.clk(1);
+                let mut m = self.modrm();
+                self.ea(&mut m, w, false);
+                let v = self.get_reg(m.reg, w);
+                self.line_wb_nx(0x000, &m, true);
+                self.wb_rni(0x001, &m, w, v);
             }
+            // MOV reg,r/m (000-001)
+            0x8A | 0x8B => {
+                let w = Width::from_w(op);
+                let mut m = self.modrm();
+                let v = self.ea(&mut m, w, true);
+                self.line_nx(0x000);
+                self.set_reg(m.reg, w, v);
+                self.rni(0x001);
+            }
+            // MOV r/m,sr (0EC-0ED)
             0x8C => {
-                let m = self.modrm();
+                let mut m = self.modrm();
+                self.ea(&mut m, Width::Word, false);
                 let v = self.regs.seg(SegReg::from_index(m.reg));
-                self.set_rm(&m, Width::Word, v);
-                self.clk(1);
+                self.wb_rni(0x0ec, &m, Width::Word, v);
             }
+            // LEA (004)
             0x8D => {
-                let m = self.modrm();
+                let mut m = self.modrm();
+                self.ea(&mut m, Width::Word, false);
                 // With a register operand the 8086 stores the last address it
                 // computed; that is not modelled beyond the current EA.
                 self.set_reg(m.reg, Width::Word, m.ea);
-                self.clk(1);
+                self.rni(0x004);
             }
+            // MOV sr,r/m (0EC)
             0x8E => {
-                let m = self.modrm();
-                let v = self.get_rm(&m, Width::Word);
-                let s = SegReg::from_index(m.reg);
-                self.regs.set_seg(s, v);
+                let mut m = self.modrm();
+                let v = self.ea(&mut m, Width::Word, true);
+                self.regs.set_seg(SegReg::from_index(m.reg), v);
                 self.eu.inhibit = true;
-                if s == SegReg::CS {
-                    let ip = self.ip();
-                    self.jump(ip);
-                }
-                self.clk(1);
+                self.rni(0x0ec);
             }
+            // POP r/m (040-045)
             0x8F => {
-                let m = self.modrm();
-                let v = self.pop();
-                self.set_rm(&m, Width::Word, v);
+                let mut m = self.modrm();
+                self.ea(&mut m, Width::Word, false);
+                self.line(0x040);
+                let v = self.pop_line(0x041);
+                self.line(0x042);
+                self.line_wb_nx(0x043, &m, true);
+                self.wb_rni(0x044, &m, Width::Word, v);
             }
+            // XCHG AX,r16 and NOP (084-086)
             0x90..=0x97 => {
                 let r = op & 7;
+                self.line(0x084);
+                self.line_nx(0x085);
                 let a = self.regs.ax;
                 let b = self.get_reg(r, Width::Word);
                 self.regs.ax = b;
                 self.set_reg(r, Width::Word, a);
-                self.clk(2);
+                self.rni(0x086);
             }
+            // CBW (054-055)
             0x98 => {
+                self.line_nx(0x054);
                 self.regs.ax = self.regs.ax as u8 as i8 as i16 as u16;
-                self.clk(1);
+                self.rni(0x055);
             }
+            // CWD (058-05E)
             0x99 => {
-                self.regs.dx = if self.regs.ax & 0x8000 != 0 {
-                    0xFFFF
+                self.line(0x058);
+                self.line(0x059);
+                self.line(0x05a);
+                if self.regs.ax & 0x8000 != 0 {
+                    self.pen();
+                    self.line_nx(0x05d);
+                    self.regs.dx = 0xFFFF;
+                    self.rni(0x05e);
                 } else {
-                    0
-                };
-                self.clk(4);
-            }
-            0x9A => {
-                let ip = self.q_word();
-                self.tick();
-                let cs = self.q_word();
-                self.far_call(cs, ip);
-            }
-            0x9B => {
-                // WAIT: until the TEST pin goes low.
-                while self.bus.test_pin() {
-                    self.tick();
+                    self.line_nx(0x05b);
+                    self.regs.dx = 0;
+                    self.rni(0x05c);
                 }
-                self.clk(3);
             }
+            // CALL far direct (070-073, then FARCALL)
+            0x9A => {
+                let lo = self.line_q(0x070) as u16;
+                let hi = self.line_q(0x071) as u16;
+                let ip = lo | hi << 8;
+                let lo = self.line_q(0x072) as u16;
+                let hi = self.line_q(0x073) as u16;
+                self.pen();
+                self.far_call(lo | hi << 8, ip);
+            }
+            // WAIT (0F8-0FF, 1EC): waits while the TEST pin is high.
+            0x9B => {
+                while self.bus.test_pin() {
+                    self.line(0x0f8);
+                    self.pen();
+                    self.line(0x0fb);
+                    self.line(0x0fc);
+                    self.pen();
+                }
+                self.line(0x0f8);
+                self.line(0x0f9);
+                self.rni(0x0fa);
+            }
+            // PUSHF (030-033)
             0x9C => {
-                self.clk(3);
                 let f = (self.regs.flags & MASK) | FIXED;
-                self.push(f);
+                self.push_rni(0x030, f);
             }
+            // POPF (03C-03E)
             0x9D => {
-                let f = self.pop();
+                let f = self.pop_line(0x03c);
+                self.line_nx(0x03d);
                 self.regs.flags = (f & MASK) | FIXED;
+                self.rni(0x03e);
             }
+            // SAHF (100-103)
             0x9E => {
+                self.line(0x100);
+                self.line(0x101);
+                self.line_nx(0x102);
                 let ah = (self.regs.ax >> 8) & 0xD5;
                 self.regs.flags = (self.regs.flags & 0xFF00) | ah | FIXED;
-                self.clk(3);
+                self.rni(0x103);
             }
+            // LAHF (104-105)
             0x9F => {
+                self.line_nx(0x104);
                 let f = (self.regs.flags & 0xFF) | 0x02;
                 self.regs.ax = (self.regs.ax & 0x00FF) | (f << 8);
-                self.clk(3);
+                self.rni(0x105);
             }
-            0xA0..=0xA3 => {
+            // MOV acc,[addr] (060-063)
+            0xA0 | 0xA1 => {
                 let w = Width::from_w(op);
-                let off = self.q_word();
+                let lo = self.line_q(0x060) as u16;
+                let hi = self.line_q(0x061) as u16;
                 let seg = self.data_seg();
-                if op & 2 == 0 {
-                    let v = self.read(seg, off, w);
-                    self.set_reg(0, w, v);
-                } else {
-                    let v = self.get_reg(0, w);
-                    self.write(seg, off, w, v);
-                }
+                let v = self.rd(0x062, seg, lo | hi << 8, w);
+                self.set_reg(0, w, v);
+                self.rni(0x063);
+            }
+            // MOV [addr],acc (064-067)
+            0xA2 | 0xA3 => {
+                let w = Width::from_w(op);
+                let lo = self.line_q(0x064) as u16;
+                let hi = self.line_q(0x065) as u16;
+                let seg = self.data_seg();
+                self.line(0x066);
+                let v = self.get_reg(0, w);
+                self.wr_rni(0x067, seg, lo | hi << 8, w, v);
             }
             0xA4..=0xA7 | 0xAA..=0xAF => self.string_op(op),
+            // TEST acc,imm (09C-09F)
             0xA8 | 0xA9 => {
                 let w = Width::from_w(op);
-                let imm = self.imm(w);
+                let imm = self.imm(0x09c, w);
                 let a = self.get_reg(0, w);
+                self.line_nx(0x09e);
                 self.logic(w, a & imm);
+                self.rni(0x09f);
             }
-            0xB0..=0xB7 => {
-                let v = self.q_byte();
-                self.set_reg(op & 7, Width::Byte, v as u16);
-                self.clk(1);
+            // MOV reg,imm (01C-01E)
+            0xB0..=0xBF => {
+                let w = if op & 8 != 0 {
+                    Width::Word
+                } else {
+                    Width::Byte
+                };
+                let v = self.imm(0x01c, w);
+                self.set_reg(op & 7, w, v);
+                self.rni(0x01e);
             }
-            0xB8..=0xBF => {
-                let v = self.q_word();
-                self.set_reg(op & 7, Width::Word, v);
-                self.clk(1);
+            // RET, RET imm (0BC-0BF, 0CC-0CF, FARRET). C0/C1 are aliases of
+            // C2/C3.
+            0xC0 | 0xC2 => {
+                let lo = self.line_q(0x0cc) as u16;
+                let hi = self.line_q(0x0cd) as u16;
+                self.pen();
+                self.far_ret(false);
+                self.line(0x0ce);
+                self.regs.sp = self.regs.sp.wrapping_add(lo | hi << 8);
+                self.rni(0x0cf);
             }
-            // C0/C1 and C8/C9 are aliases of C2/C3 and CA/CB.
-            0xC0..=0xC3 => {
-                let adj = if op & 1 == 0 { self.q_word() } else { 0 };
+            0xC1 | 0xC3 => {
+                let ip = self.pop_line(0x0bc);
+                self.line(0x0bd);
                 self.suspend();
-                let ip = self.pop();
                 self.jump(ip);
-                self.regs.sp = self.regs.sp.wrapping_add(adj);
-                self.clk(2);
+                self.line(0x0be);
+                self.rni(0x0bf);
             }
+            // LES, LDS (0F0-0F7)
             0xC4 | 0xC5 => {
-                let m = self.modrm();
-                let off = self.read(m.seg, m.ea, Width::Word);
-                let seg = self.read(m.seg, m.ea.wrapping_add(2), Width::Word);
+                let mut m = self.modrm();
+                let (off, seg) = if m.is_reg() {
+                    self.far_pointer_reg(&m)
+                } else {
+                    let off = self.ea(&mut m, Width::Word, true);
+                    self.line(0x0f0);
+                    self.line(0x0f1);
+                    let seg = self.rd(0x0f2, m.seg, m.ea.wrapping_add(2), Width::Word);
+                    (off, seg)
+                };
                 self.set_reg(m.reg, Width::Word, off);
                 if op == 0xC4 {
                     self.regs.es = seg;
                 } else {
                     self.regs.ds = seg;
                 }
+                self.rni(0x0f3);
             }
+            // MOV r/m,imm (014-017)
             0xC6 | 0xC7 => {
                 let w = Width::from_w(op);
-                let m = self.modrm();
-                self.tick();
-                let v = self.imm(w);
-                self.set_rm(&m, w, v);
+                let mut m = self.modrm();
+                self.ea(&mut m, w, false);
+                let v = self.imm(0x014, w);
+                self.wb_rni(0x016, &m, w, v);
             }
-            0xC8..=0xCB => {
-                let adj = if op & 1 == 0 { self.q_word() } else { 0 };
-                self.suspend();
-                let ip = self.pop();
-                let cs = self.pop();
-                self.regs.cs = cs;
-                self.jump(ip);
-                self.regs.sp = self.regs.sp.wrapping_add(adj);
-                self.clk(2);
+            // RETF imm (0CC-0CF, FARRET). C8 is an alias of CA.
+            0xC8 | 0xCA => {
+                let lo = self.line_q(0x0cc) as u16;
+                let hi = self.line_q(0x0cd) as u16;
+                self.pen();
+                self.far_ret(true);
+                self.line(0x0ce);
+                self.regs.sp = self.regs.sp.wrapping_add(lo | hi << 8);
+                self.rni(0x0cf);
             }
+            // RETF (0C0-0C1, FARRET). C9 is an alias of CB.
+            0xC9 | 0xCB => {
+                self.line(0x0c0);
+                self.pen();
+                self.far_ret(true);
+                self.rni(0x0c1);
+            }
+            // INT 3 (1B0-1B2)
             0xCC => {
-                self.clk(4);
+                self.line(0x1b0);
+                self.pen();
+                self.line(0x1b2);
+                self.pen();
                 self.interrupt(3);
             }
+            // INT imm (1A8-1A9)
             0xCD => {
-                let v = self.q_byte();
-                self.clk(2);
+                let v = self.line_q(0x1a8);
+                self.line(0x1a9);
+                self.pen();
                 self.interrupt(v);
             }
+            // INTO (1AC-1AF)
             0xCE => {
-                self.clk(2);
+                self.line(0x1ac);
                 if self.flag(OF) {
-                    self.clk(2);
+                    self.line(0x1ad);
+                    self.pen();
+                    self.line(0x1af);
+                    self.pen();
                     self.interrupt(4);
+                } else {
+                    self.line(0x1ad);
+                    self.rni(0x1ae);
                 }
             }
+            // IRET (0C8-0CB, FARRET)
             0xCF => {
-                self.suspend();
-                let ip = self.pop();
-                let cs = self.pop();
-                self.regs.cs = cs;
-                self.jump(ip);
-                let f = self.pop();
+                self.line(0x0c8);
+                self.pen();
+                self.far_ret(true);
+                let f = self.pop_line(0x0c9);
                 self.regs.flags = (f & MASK) | FIXED;
+                self.line(0x0ca);
+                self.rni(0x0cb);
             }
-            0xD0..=0xD3 => {
+            // Rotate and shift by 1 (088-08A)
+            0xD0 | 0xD1 => {
                 let w = Width::from_w(op);
-                let m = self.modrm();
-                let v = self.get_rm(&m, w);
-                let count = if op & 2 != 0 { self.regs.cx as u8 } else { 1 };
-                self.clk(2 + 4 * count as u32);
+                let mut m = self.modrm();
+                let v = self.ea(&mut m, w, true);
+                self.line_wb_nx(0x088, &m, true);
+                let r = self.shift(m.reg, w, v, 1);
+                self.wb_rni(0x089, &m, w, r);
+            }
+            // Rotate and shift by CL (08C-093)
+            0xD2 | 0xD3 => {
+                let w = Width::from_w(op);
+                let mut m = self.modrm();
+                let v = self.ea(&mut m, w, true);
+                let count = self.regs.cx as u8;
+                self.line(0x08c);
+                self.line(0x08d);
+                self.line(0x08e);
+                self.pen();
+                self.line(0x090);
+                for _ in 0..count {
+                    self.line(0x091);
+                    self.pen();
+                    self.line(0x08f);
+                    self.line(0x090);
+                }
+                self.line(0x091);
                 let r = self.shift(m.reg, w, v, count);
-                self.set_rm(&m, w, r);
+                self.wb_rni(0x092, &m, w, r);
             }
+            // AAM (174-179, CORD)
             0xD4 => {
-                let base = self.q_byte();
+                let base = self.line_q(0x174);
+                self.line(0x175);
+                self.line(0x176);
+                self.pen();
+                let al = self.regs.ax & 0xFF;
+                if !self.cord(Width::Byte, 0, al, base as u16) {
+                    self.aam(base);
+                    self.interrupt(0);
+                    return;
+                }
+                self.line(0x177);
                 self.aam(base);
+                self.line_nx(0x178);
+                self.rni(0x179);
             }
+            // AAD (170-173, CORX, AAEND)
             0xD5 => {
-                let base = self.q_byte();
+                let base = self.line_q(0x170);
+                self.line(0x171);
+                self.pen();
+                let ah = self.regs.ax >> 8;
+                self.corx(Width::Byte, base as u16, ah);
+                self.line(0x172);
+                self.line(0x173);
+                self.pen();
                 self.aad(base);
+                self.rni(0x179);
             }
+            // SALC (0A0-0A2)
             0xD6 => {
-                // SALC
-                let v = if self.flag(CF) { 0xFF } else { 0 };
-                self.set_reg(0, Width::Byte, v);
-                self.clk(3);
+                self.line(0x0a0);
+                if self.flag(CF) {
+                    self.pen();
+                    self.set_reg(0, Width::Byte, 0xFF);
+                    self.rni(0x0a2);
+                } else {
+                    self.set_reg(0, Width::Byte, 0);
+                    self.rni(0x0a1);
+                }
             }
+            // XLAT (10C-110)
             0xD7 => {
+                self.line(0x10c);
+                self.line(0x10d);
+                self.line(0x10e);
                 let off = self.regs.bx.wrapping_add(self.regs.ax & 0xFF);
                 let seg = self.data_seg();
-                let v = self.read(seg, off, Width::Byte);
+                let v = self.rd(0x10f, seg, off, Width::Byte);
                 self.set_reg(0, Width::Byte, v);
-                self.clk(4);
+                self.rni(0x110);
             }
+            // ESC (108): no coprocessor; a memory operand is still read.
             0xD8..=0xDF => {
-                // ESC: no coprocessor; the memory operand is still read.
-                let m = self.modrm();
-                if !m.is_reg() {
-                    self.read(m.seg, m.ea, Width::Word);
-                }
-                self.clk(1);
+                let mut m = self.modrm();
+                self.ea(&mut m, Width::Word, true);
+                self.rni(0x108);
             }
-            0xE0..=0xE3 => {
-                let rel = self.q_byte() as i8 as u16;
-                self.clk(1);
-                let take = match op {
-                    0xE3 => self.regs.cx == 0,
-                    _ => {
-                        self.regs.cx = self.regs.cx.wrapping_sub(1);
-                        let cx = self.regs.cx != 0;
-                        match op {
-                            0xE0 => cx && !self.flag(ZF),
-                            0xE1 => cx && self.flag(ZF),
-                            _ => cx,
-                        }
-                    }
-                };
-                if take {
+            // LOOPNE, LOOPE (138-13C)
+            0xE0 | 0xE1 => {
+                self.line(0x138);
+                self.regs.cx = self.regs.cx.wrapping_sub(1);
+                self.line(0x139);
+                let rel = self.line_q(0x13a) as i8 as u16;
+                if self.flag(ZF) != (op & 1 != 0) {
+                    self.pen();
+                    self.rni(0x13c);
+                } else if self.regs.cx != 0 {
+                    self.line(0x13b);
+                    self.pen();
                     self.rel_jump(rel);
+                } else {
+                    self.line(0x13b);
+                    self.rni(0x13c);
                 }
             }
-            0xE4..=0xE7 => {
-                let w = Width::from_w(op);
-                let port = self.q_byte() as u16;
-                self.io(op, w, port);
+            // LOOP (140-143)
+            0xE2 => {
+                self.line(0x140);
+                self.regs.cx = self.regs.cx.wrapping_sub(1);
+                self.line(0x141);
+                let rel = self.line_q(0x142) as i8 as u16;
+                if self.regs.cx != 0 {
+                    self.pen();
+                    self.rel_jump(rel);
+                } else {
+                    self.rni(0x143);
+                }
             }
-            0xEC..=0xEF => {
-                let w = Width::from_w(op);
-                let port = self.regs.dx;
-                self.io(op, w, port);
+            // JCXZ (134-137, 1FC)
+            0xE3 => {
+                self.line(0x134);
+                self.line(0x135);
+                let rel = self.line_q(0x136) as i8 as u16;
+                if self.regs.cx == 0 {
+                    self.line(0x137);
+                    self.pen();
+                    self.rel_jump(rel);
+                } else {
+                    self.pen();
+                    self.rni(0x1fc);
+                }
             }
+            // IN acc,imm (0AC-0AF)
+            0xE4 | 0xE5 => {
+                let w = Width::from_w(op);
+                let port = self.line_q(0x0ac) as u16;
+                self.line(0x0ad);
+                let v = self.io_rd(0x0ae, port, w);
+                self.set_reg(0, w, v);
+                self.rni(0x0af);
+            }
+            // OUT imm,acc (0B0-0B3)
+            0xE6 | 0xE7 => {
+                let w = Width::from_w(op);
+                let port = self.line_q(0x0b0) as u16;
+                self.line(0x0b1);
+                self.line(0x0b2);
+                let v = self.get_reg(0, w);
+                self.io_wr_rni(0x0b3, port, w, v);
+            }
+            // CALL near direct (07C-083)
             0xE8 => {
-                let rel = self.q_word();
+                let lo = self.line_q(0x07c) as u16;
+                let hi = self.line_q(0x07d) as u16;
+                self.line(0x07e);
                 self.suspend();
-                self.clk(1);
+                self.line(0x07f);
                 let ret = self.ip();
-                self.jump(ret.wrapping_add(rel));
-                self.push(ret);
+                self.line(0x080);
+                self.jump(ret.wrapping_add(lo | hi << 8));
+                self.line(0x081);
+                self.line(0x082);
+                self.pen();
+                let sp = self.regs.sp.wrapping_sub(2);
+                self.regs.sp = sp;
+                self.wr_rni(0x083, SegReg::SS, sp, Width::Word, ret);
             }
+            // JMP near, JMP short (0D0-0D5)
             0xE9 => {
-                let rel = self.q_word();
-                self.rel_jump(rel);
-            }
-            0xEA => {
-                let ip = self.q_word();
-                self.tick();
-                let cs = self.q_word();
-                self.suspend();
-                self.regs.cs = cs;
-                self.jump(ip);
-                self.clk(2);
+                let lo = self.line_q(0x0d0) as u16;
+                let hi = self.line_q(0x0d1) as u16;
+                self.rel_jump(lo | hi << 8);
             }
             0xEB => {
-                let rel = self.q_byte() as i8 as u16;
+                let rel = self.line_q(0x0d0) as i8 as u16;
+                self.pen();
                 self.rel_jump(rel);
             }
+            // JMP far direct (0E0-0E6)
+            0xEA => {
+                let lo = self.line_q(0x0e0) as u16;
+                let hi = self.line_q(0x0e1) as u16;
+                let ip = lo | hi << 8;
+                let lo = self.line_q(0x0e2) as u16;
+                let hi = self.line_q(0x0e3) as u16;
+                self.line(0x0e4);
+                self.suspend();
+                self.line(0x0e5);
+                self.regs.cs = lo | hi << 8;
+                self.jump(ip);
+                self.rni(0x0e6);
+            }
+            // IN acc,DX (0B4-0B5)
+            0xEC | 0xED => {
+                let w = Width::from_w(op);
+                let port = self.regs.dx;
+                let v = self.io_rd(0x0b4, port, w);
+                self.set_reg(0, w, v);
+                self.rni(0x0b5);
+            }
+            // OUT DX,acc (0B8-0B9)
+            0xEE | 0xEF => {
+                let w = Width::from_w(op);
+                let port = self.regs.dx;
+                self.line(0x0b8);
+                let v = self.get_reg(0, w);
+                self.io_wr_rni(0x0b9, port, w, v);
+            }
+            // HLT: the loader stops.
             0xF4 => {
                 self.eu.halted = true;
-                self.clk(1);
-            }
-            0xF5 => {
-                let c = self.flag(CF);
-                self.set_flag(CF, !c);
+                self.tick();
             }
             0xF6 | 0xF7 => self.group3(op),
-            0xF8 => self.set_flag(CF, false),
-            0xF9 => self.set_flag(CF, true),
-            0xFA => self.set_flag(IF, false),
-            0xFB => self.set_flag(IF, true),
-            0xFC => self.set_flag(DF, false),
-            0xFD => self.set_flag(DF, true),
+            // FE/FF: INC, DEC, CALL, JMP, PUSH
             0xFE | 0xFF => self.group45(op),
-            // Prefixes are handled by `step`.
-            _ => {}
+            // CMC, CLC, STC, CLI, STI, CLD, STD: no microcode.
+            _ => {
+                match op {
+                    0xF5 => {
+                        let c = self.flag(CF);
+                        self.set_flag(CF, !c);
+                    }
+                    0xF8 => self.set_flag(CF, false),
+                    0xF9 => self.set_flag(CF, true),
+                    0xFA => self.set_flag(IF, false),
+                    0xFB => self.set_flag(IF, true),
+                    0xFC => self.set_flag(DF, false),
+                    0xFD => self.set_flag(DF, true),
+                    _ => {}
+                }
+                self.rni(0);
+            }
         }
     }
 
-    /// An immediate operand of width `w`.
-    fn imm(&mut self, w: Width) -> u16 {
+    /// An immediate operand: one Q line, then a second for a word or the
+    /// L8 jump over it for a byte.
+    fn imm(&mut self, mc: u16, w: Width) -> u16 {
+        let lo = self.line_q(mc) as u16;
         match w {
-            Width::Byte => self.q_byte() as u16,
-            Width::Word => self.q_word(),
+            Width::Byte => {
+                self.pen();
+                lo
+            }
+            Width::Word => lo | (self.line_q(mc + 1) as u16) << 8,
         }
+    }
+
+    /// Lines that decrement SP by two, then a W,RNI line that writes `v` there.
+    fn push_rni(&mut self, mc: u16, v: u16) {
+        self.line(mc);
+        self.line(mc + 1);
+        self.regs.sp = self.regs.sp.wrapping_sub(2);
+        self.line(mc + 2);
+        let sp = self.regs.sp;
+        self.wr_rni(mc + 3, SegReg::SS, sp, Width::Word, v);
+    }
+
+    /// A line that reads the word at SS:SP and adds two to SP.
+    fn pop_line(&mut self, mc: u16) -> u16 {
+        let sp = self.regs.sp;
+        let v = self.rd(mc, SegReg::SS, sp, Width::Word);
+        self.regs.sp = sp.wrapping_add(2);
+        v
     }
 
     fn condition(&self, cc: u8) -> bool {
@@ -450,34 +748,45 @@ impl<B: Bus> Cpu<B> {
         r != (cc & 1 != 0)
     }
 
+    /// RELJMP (0D2-0D5): stop prefetching, correct the PC for the queue,
+    /// add the displacement and refill the queue from there.
     fn rel_jump(&mut self, rel: u16) {
+        self.line(0x0d2);
         self.suspend();
-        self.clk(2);
+        self.line(0x0d3);
         let ip = self.ip();
+        self.line(0x0d4);
         self.jump(ip.wrapping_add(rel));
-        self.clk(1);
+        self.rni(0x0d5);
     }
 
+    /// FARCALL (06B), then FARCALL2.
     fn far_call(&mut self, cs: u16, ip: u16) {
+        self.line(0x06b);
         self.suspend();
-        self.clk(2);
-        let ret_cs = self.regs.cs;
-        self.push(ret_cs);
-        let ret_ip = self.ip();
-        self.regs.cs = cs;
-        self.jump(ip);
-        self.clk(2);
-        self.push(ret_ip);
+        let sp = self.regs.sp;
+        self.far_call2(cs, ip, sp);
     }
 
-    fn io(&mut self, op: u8, w: Width, port: u16) {
-        if op & 2 == 0 {
-            let v = self.io_in(port, w);
-            self.set_reg(0, w, v);
+    /// FARRET (0C2-0C7): pop IP, and CS if `far`, and refill the queue.
+    /// Ends with the return to the caller.
+    fn far_ret(&mut self, far: bool) {
+        let ip = self.pop_line(0x0c2);
+        self.line(0x0c3);
+        self.suspend();
+        if far {
+            self.line(0x0c4);
+            self.pen();
+            let cs = self.pop_line(0x0c6);
+            self.regs.cs = cs;
+            self.jump(ip);
+            self.line(0x0c7);
         } else {
-            let v = self.get_reg(0, w);
-            self.io_out(port, w, v);
+            self.line(0x0c4);
+            self.jump(ip);
+            self.line(0x0c5);
         }
+        self.pen();
     }
 
     // ---------------------------------------------------------------------
@@ -486,35 +795,29 @@ impl<B: Bus> Cpu<B> {
 
     fn group3(&mut self, op: u8) {
         let w = Width::from_w(op);
-        let m = self.modrm();
+        let mut m = self.modrm();
+        let v = self.ea(&mut m, w, true);
         match m.reg {
+            // TEST r/m,imm (098-09B)
             0 | 1 => {
-                let v = self.get_rm(&m, w);
-                self.tick();
-                let imm = self.imm(w);
+                let imm = self.imm(0x098, w);
+                self.line_wb_nx(0x09a, &m, true);
                 self.logic(w, v & imm);
+                self.rni(0x09b);
             }
+            // NOT (04C-04E)
             2 => {
-                let v = self.get_rm(&m, w);
-                self.clk(1);
-                self.set_rm(&m, w, !v);
+                self.line_wb_nx(0x04c, &m, true);
+                self.wb_rni(0x04d, &m, w, !v);
             }
+            // NEG (050-052)
             3 => {
-                let v = self.get_rm(&m, w);
-                self.clk(1);
+                self.line_wb_nx(0x050, &m, true);
                 let r = self.sub(w, 0, v, false);
-                self.set_rm(&m, w, r);
+                self.wb_rni(0x051, &m, w, r);
             }
-            4 | 5 => {
-                let v = self.get_rm(&m, w);
-                self.multiply(w, v, m.reg == 5);
-            }
-            _ => {
-                let v = self.get_rm(&m, w);
-                if !self.divide(w, v, m.reg == 7) {
-                    self.interrupt(0);
-                }
-            }
+            4 | 5 => self.mul_lines(w, v, m.reg == 5),
+            _ => self.div_lines(w, v, m.reg == 7),
         }
     }
 
@@ -568,13 +871,11 @@ impl<B: Bus> Cpu<B> {
         let _ = (lo, hi);
         self.set_flag(CF, high_used);
         self.set_flag(OF, high_used);
-        self.clk(if w == Width::Byte { 70 } else { 118 });
     }
 
     /// Returns false on a divide error.
     fn divide(&mut self, w: Width, v: u16, signed: bool) -> bool {
         let negate = signed && self.eu.rep.is_some();
-        self.clk(if w == Width::Byte { 80 } else { 144 });
         match w {
             Width::Byte => {
                 let num = self.regs.ax;
@@ -648,72 +949,114 @@ impl<B: Bus> Cpu<B> {
 
     fn group45(&mut self, op: u8) {
         let w = Width::from_w(op);
-        let m = self.modrm();
+        let mut m = self.modrm();
         match m.reg {
+            // INC/DEC r/m (020-022)
             0 | 1 => {
-                let v = self.get_rm(&m, w);
-                self.clk(1);
+                let v = self.ea(&mut m, w, true);
+                self.line_wb_nx(0x020, &m, true);
                 let r = if m.reg == 0 {
                     self.inc(w, v)
                 } else {
                     self.dec(w, v)
                 };
-                self.set_rm(&m, w, r);
+                self.wb_rni(0x021, &m, w, r);
             }
+            // CALL r/m (074-07A)
             2 => {
-                let target = self.get_rm(&m, w);
+                let target = self.ea(&mut m, w, true);
+                self.line(0x074);
                 self.suspend();
-                self.clk(1);
+                self.line(0x075);
                 let ret = self.ip();
-                self.jump(target);
-                self.push(ret);
+                self.line(0x076);
+                let sp = self.regs.sp;
+                self.near_call(target, ret, sp);
             }
+            // CALL far r/m (068-06A, then FARCALL)
             3 => {
-                let (ip, cs) = self.far_pointer(&m);
+                let (ip, cs) = if m.is_reg() {
+                    self.far_pointer_reg(&m)
+                } else {
+                    let ip = self.ea(&mut m, Width::Word, true);
+                    self.line(0x068);
+                    let cs = self.rd(0x069, m.seg, m.ea.wrapping_add(2), Width::Word);
+                    self.line(0x06a);
+                    (ip, cs)
+                };
                 self.far_call(cs, ip);
             }
+            // JMP r/m (0D8-0D9)
             4 => {
-                let target = self.get_rm(&m, w);
+                let target = self.ea(&mut m, w, true);
+                self.line(0x0d8);
                 self.suspend();
                 self.jump(target);
-                self.clk(1);
+                self.rni(0x0d9);
             }
+            // JMP far r/m (0DC-0DF)
             5 => {
-                let (ip, cs) = self.far_pointer(&m);
-                self.suspend();
+                let (ip, cs) = if m.is_reg() {
+                    let (ip, cs) = self.far_pointer_reg(&m);
+                    self.line(0x0dc);
+                    self.line(0x0dd);
+                    self.suspend();
+                    (ip, cs)
+                } else {
+                    let ip = self.ea(&mut m, Width::Word, true);
+                    self.line(0x0dc);
+                    self.line(0x0dd);
+                    self.suspend();
+                    let cs = self.rd(0x0de, m.seg, m.ea.wrapping_add(2), Width::Word);
+                    (ip, cs)
+                };
                 self.regs.cs = cs;
                 self.jump(ip);
-                self.clk(1);
+                self.rni(0x0df);
             }
+            // PUSH r/m (024-027). PUSH SP pushes SP after the decrement.
             _ => {
-                // PUSH SP pushes the value SP has after the decrement.
+                let v = self.ea(&mut m, w, true);
                 let v = if m.is_reg() && m.rm == 4 && w == Width::Word {
                     self.regs.sp.wrapping_sub(2)
                 } else {
-                    self.get_rm(&m, w)
+                    v
                 };
-                self.clk(1);
-                self.push(v);
+                self.push_rni(0x024, v);
             }
         }
     }
 
-    /// The offset and segment of an m16:16 operand. With a register operand
-    /// the 8086 reads from the last address it computed; this uses the
-    /// register value and the next register.
-    fn far_pointer(&mut self, m: &ModRm) -> (u16, u16) {
-        if m.is_reg() {
-            let ip = self.get_reg(m.rm, Width::Word);
-            return (ip, self.regs.get16(Reg16::from_index(m.rm + 1)));
-        }
-        let ip = self.read(m.seg, m.ea, Width::Word);
-        let cs = self.read(m.seg, m.ea.wrapping_add(2), Width::Word);
-        (ip, cs)
+    /// The offset and segment of an m16:16 operand given as a register. The
+    /// 8086 reads from the last address it computed; this uses the register
+    /// and the one after it.
+    fn far_pointer_reg(&self, m: &ModRm) -> (u16, u16) {
+        let ip = self.get_reg(m.rm, Width::Word);
+        (ip, self.regs.get16(Reg16::from_index(m.rm + 1)))
     }
 
     // ---------------------------------------------------------------------
     // String instructions
     // ---------------------------------------------------------------------
+
+    /// RPTS (112-116): with a REP prefix, end the instruction if CX is 0.
+    /// Returns whether to go on.
+    fn rpts(&mut self) -> bool {
+        self.pen();
+        self.line(0x112);
+        self.line(0x113);
+        if self.regs.cx == 0 {
+            self.line(0x114);
+            self.rni(0x115);
+            false
+        } else {
+            self.line(0x114);
+            self.pen();
+            self.line(0x116);
+            self.pen();
+            true
+        }
+    }
 
     fn string_op(&mut self, op: u8) {
         let w = Width::from_w(op);
@@ -725,58 +1068,296 @@ impl<B: Bus> Cpu<B> {
         };
         let rep = self.eu.rep;
         let src = self.data_seg();
-        loop {
-            if rep.is_some() {
-                if self.regs.cx == 0 {
-                    break;
+        match op {
+            // STOS (11C-11F, 1F0-1F1)
+            0xAA | 0xAB => {
+                self.line(0x11c);
+                if rep.is_some() && !self.rpts() {
+                    return;
                 }
-                self.clk(1);
-            }
-            let mut zf_test = false;
-            match op {
-                0xA4 | 0xA5 => {
-                    let v = self.read(src, self.regs.si, w);
-                    let di = self.regs.di;
-                    self.write(SegReg::ES, di, w, v);
-                    self.regs.si = self.regs.si.wrapping_add(step);
-                    self.regs.di = self.regs.di.wrapping_add(step);
-                }
-                0xA6 | 0xA7 => {
-                    let a = self.read(src, self.regs.si, w);
-                    let b = self.read(SegReg::ES, self.regs.di, w);
-                    self.sub(w, a, b, false);
-                    self.regs.si = self.regs.si.wrapping_add(step);
-                    self.regs.di = self.regs.di.wrapping_add(step);
-                    zf_test = true;
-                }
-                0xAA | 0xAB => {
+                loop {
                     let v = self.get_reg(0, w);
                     let di = self.regs.di;
-                    self.write(SegReg::ES, di, w, v);
-                    self.regs.di = self.regs.di.wrapping_add(step);
-                }
-                0xAC | 0xAD => {
-                    let v = self.read(src, self.regs.si, w);
-                    self.set_reg(0, w, v);
-                    self.regs.si = self.regs.si.wrapping_add(step);
-                }
-                _ => {
-                    let a = self.get_reg(0, w);
-                    let b = self.read(SegReg::ES, self.regs.di, w);
-                    self.sub(w, a, b, false);
-                    self.regs.di = self.regs.di.wrapping_add(step);
-                    zf_test = true;
+                    self.wr(0x11d, SegReg::ES, di, w, v);
+                    self.regs.di = di.wrapping_add(step);
+                    self.line(0x11e);
+                    if rep.is_none() {
+                        self.pen();
+                        self.rni(0x1f1);
+                        return;
+                    }
+                    self.regs.cx = self.regs.cx.wrapping_sub(1);
+                    self.line(0x11f);
+                    self.line(0x1f0);
+                    if self.regs.cx == 0 {
+                        self.rni(0x1f1);
+                        return;
+                    }
+                    self.pen();
                 }
             }
-            self.clk(1);
-            let Some(rep) = rep else {
-                break;
-            };
-            self.regs.cx = self.regs.cx.wrapping_sub(1);
-            if zf_test && self.flag(ZF) != (rep == Rep::Zero) {
-                break;
+            // MOVS, LODS (12C-133, 1F8-1F9)
+            0xA4 | 0xA5 | 0xAC | 0xAD => {
+                let movs = op & 8 == 0;
+                self.line(0x12c);
+                if rep.is_some() && !self.rpts() {
+                    return;
+                }
+                loop {
+                    let si = self.regs.si;
+                    let v = self.rd(0x12d, src, si, w);
+                    self.regs.si = si.wrapping_add(step);
+                    self.line(0x12e);
+                    if movs {
+                        let di = self.regs.di;
+                        self.wr(0x12f, SegReg::ES, di, w, v);
+                        self.regs.di = di.wrapping_add(step);
+                        if rep.is_none() {
+                            self.line(0x130);
+                            self.pen();
+                            self.rni(0x133);
+                            return;
+                        }
+                        self.line(0x130);
+                    } else {
+                        self.pen();
+                        self.set_reg(0, w, v);
+                        self.line(0x1f8);
+                        if rep.is_none() {
+                            self.rni(0x1f9);
+                            return;
+                        }
+                        self.pen();
+                    }
+                    self.regs.cx = self.regs.cx.wrapping_sub(1);
+                    self.line(0x131);
+                    self.line(0x132);
+                    if self.regs.cx == 0 {
+                        self.rni(0x133);
+                        return;
+                    }
+                    self.pen();
+                }
+            }
+            // CMPS, SCAS (120-12B, 1F4)
+            _ => {
+                let cmps = op & 8 == 0;
+                self.line(0x120);
+                if rep.is_some() && !self.rpts() {
+                    return;
+                }
+                loop {
+                    let a = if cmps {
+                        self.line(0x121);
+                        let si = self.regs.si;
+                        let a = self.rd(0x122, src, si, w);
+                        self.regs.si = si.wrapping_add(step);
+                        self.line(0x123);
+                        self.line(0x124);
+                        a
+                    } else {
+                        self.line(0x121);
+                        self.pen();
+                        self.get_reg(0, w)
+                    };
+                    let di = self.regs.di;
+                    let b = self.rd(0x125, SegReg::ES, di, w);
+                    self.regs.di = di.wrapping_add(step);
+                    self.line(0x126);
+                    self.sub(w, a, b, false);
+                    self.line(0x127);
+                    let Some(rep) = rep else {
+                        self.line(0x128);
+                        self.pen();
+                        self.rni(0x1f4);
+                        return;
+                    };
+                    self.regs.cx = self.regs.cx.wrapping_sub(1);
+                    self.line(0x128);
+                    if self.flag(ZF) != (rep == Rep::Zero) {
+                        self.line(0x129);
+                        self.pen();
+                        self.rni(0x1f4);
+                        return;
+                    }
+                    self.line(0x129);
+                    self.line(0x12a);
+                    if self.regs.cx == 0 {
+                        self.line(0x12b);
+                        self.rni(0x1f4);
+                        return;
+                    }
+                    self.line(0x12b);
+                    self.pen();
+                }
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Multiply and divide
+    // ---------------------------------------------------------------------
+
+    /// CORX (17F-187): the shift-and-add loop, one pass for each bit of the
+    /// multiplier `mr`, low bit first. A set bit takes the ADD lines.
+    fn corx(&mut self, w: Width, mr: u16, _md: u16) {
+        self.line(0x17f);
+        self.line(0x180);
+        for i in 0..w.bits() {
+            self.line(0x181);
+            if mr >> i & 1 != 0 {
+                self.line(0x182);
+                self.line(0x183);
+            } else {
+                self.pen();
+            }
+            self.line(0x184);
+            self.line(0x185);
+            self.line(0x186);
+            if i + 1 < w.bits() {
+                self.pen();
+            }
+        }
+        self.line(0x187);
+        self.pen();
+    }
+
+    /// CORD (188-197): the shift-and-subtract loop. Returns false on a
+    /// divide overflow. Timing is approximate until calibrated.
+    fn cord(&mut self, w: Width, hi: u16, lo: u16, d: u16) -> bool {
+        self.line(0x188);
+        self.line(0x189);
+        let overflow = d == 0 || hi as u32 >= d as u32;
+        if overflow {
+            self.line(0x18a);
+            self.pen();
+            return false;
+        }
+        let _ = lo;
+        for _ in 0..w.bits() {
+            for mc in 0x18b..0x191 {
+                self.line(mc);
+            }
+        }
+        self.line(0x194);
+        self.pen();
+        true
+    }
+
+    fn mul_lines(&mut self, w: Width, v: u16, signed: bool) {
+        let a = self.get_reg(0, w);
+        self.line(0x150);
+        self.line(0x151);
+        let mr = if signed {
+            self.pen();
+            self.preimul(w, a, v)
+        } else {
+            a & w.mask() as u16
+        };
+        self.line(0x152);
+        self.pen();
+        self.corx(w, mr, v);
+        self.multiply(w, v, signed);
+        if signed && self.eu.rep.is_some() {
+            self.line(0x153);
+            self.pen();
+        } else {
+            self.line(0x153);
+        }
+        self.line(0x154);
+        if signed {
+            self.pen();
+            self.line(0x1cd);
+            self.line(0x1ce);
+            self.line(0x1cf);
+            self.line(0x1d0);
+            if !self.flag(CF) {
+                self.pen();
+                self.line(0x1cc);
+            } else {
+                self.line(0x1d1);
+            }
+            self.pen();
+            self.line(0x155);
+            self.pen();
+        } else {
+            self.line(0x155);
+            self.line(0x156);
+            self.pen();
+            self.line(0x1d2);
+            self.line(0x1d3);
+            self.pen();
+            self.line(0x1d0);
+            if !self.flag(CF) {
+                self.pen();
+                self.line(0x1cc);
+            } else {
+                self.line(0x1d1);
+            }
+            self.pen();
+        }
+        self.rni(0x157);
+    }
+
+    /// PREIMUL (1C0-1C3, 1BB-1BF): make both operands positive. Returns the
+    /// multiplier the loop sees.
+    fn preimul(&mut self, w: Width, a: u16, b: u16) -> u16 {
+        let sign = w.sign() as u16;
+        let mask = w.mask() as u16;
+        self.line(0x1c0);
+        self.line(0x1c1);
+        let mr = if a & sign != 0 {
+            self.line(0x1c2);
+            self.line(0x1c3);
+            self.pen();
+            a.wrapping_neg() & mask
+        } else {
+            self.pen();
+            a & mask
+        };
+        self.line(0x1bb);
+        self.line(0x1bc);
+        self.line(0x1bd);
+        if b & sign != 0 {
+            self.line(0x1be);
+        } else {
+            self.pen();
+            self.line(0x1bf);
+        }
+        self.pen();
+        mr
+    }
+
+    fn div_lines(&mut self, w: Width, v: u16, signed: bool) {
+        let (hi, lo) = match w {
+            Width::Byte => (self.regs.ax >> 8, self.regs.ax & 0xFF),
+            Width::Word => (self.regs.dx, self.regs.ax),
+        };
+        self.line(0x160);
+        self.line(0x161);
+        self.line(0x162);
+        if signed {
+            self.pen();
+            for mc in 0x1b4..0x1c0 {
+                self.line(mc);
+            }
+        }
+        self.line(0x163);
+        self.pen();
+        let d = v & w.mask() as u16;
+        let ok = if signed {
+            self.divide(w, v, true)
+        } else {
+            self.cord(w, hi, lo, d) && self.divide(w, v, false)
+        };
+        if !ok {
+            self.interrupt(0);
+            return;
+        }
+        self.line(0x164);
+        self.line(0x165);
+        self.line_nx(0x166);
+        self.rni(0x167);
     }
 
     // ---------------------------------------------------------------------
@@ -804,7 +1385,6 @@ impl<B: Bus> Cpu<B> {
         self.set_flag(CF, new_cf);
         self.set_reg(0, Width::Byte, r as u16);
         self.set_szp(Width::Byte, r as u32);
-        self.clk(3);
     }
 
     fn das(&mut self) {
@@ -828,10 +1408,9 @@ impl<B: Bus> Cpu<B> {
         self.set_flag(CF, new_cf);
         self.set_reg(0, Width::Byte, r as u16);
         self.set_szp(Width::Byte, r as u32);
-        self.clk(3);
     }
 
-    fn aaa(&mut self) {
+    fn aaa(&mut self) -> bool {
         let adjust = self.regs.ax & 0x0F > 9 || self.flag(AF);
         if adjust {
             // The 8086 adds to AL and AH separately: a carry out of AL
@@ -843,10 +1422,10 @@ impl<B: Bus> Cpu<B> {
         self.set_flag(AF, adjust);
         self.set_flag(CF, adjust);
         self.regs.ax &= 0xFF0F;
-        self.clk(7);
+        adjust
     }
 
-    fn aas(&mut self) {
+    fn aas(&mut self) -> bool {
         let adjust = self.regs.ax & 0x0F > 9 || self.flag(AF);
         if adjust {
             let al = (self.regs.ax as u8).wrapping_sub(6);
@@ -856,22 +1435,22 @@ impl<B: Bus> Cpu<B> {
         self.set_flag(AF, adjust);
         self.set_flag(CF, adjust);
         self.regs.ax &= 0xFF0F;
-        self.clk(7);
+        adjust
     }
 
-    fn aam(&mut self, base: u8) {
+    /// Returns false on a divide error.
+    fn aam(&mut self, base: u8) -> bool {
         if base == 0 {
             // The divide error leaves the flags as for a logic result of 0.
             self.logic(Width::Byte, 0);
-            self.interrupt(0);
-            return;
+            return false;
         }
         let al = self.regs.ax as u8;
         let ah = al / base;
         let al = al % base;
         self.regs.ax = ((ah as u16) << 8) | al as u16;
         self.set_szp(Width::Byte, al as u32);
-        self.clk(80);
+        true
     }
 
     fn aad(&mut self, base: u8) {
@@ -884,6 +1463,5 @@ impl<B: Bus> Cpu<B> {
             false,
         );
         self.regs.ax = r;
-        self.clk(56);
     }
 }

@@ -554,10 +554,14 @@ fn run_test(
         };
     }
     let records = cpu.take_clocks();
-    let start = records
-        .iter()
-        .position(|r| r.queue_op == QueueOp::First)
-        .unwrap_or(records.len());
+    // With an empty queue the capture starts at the first code fetch's T1,
+    // otherwise at the clock that shows the first byte taken.
+    let start = if t.init.queue.is_empty() {
+        records.iter().position(|r| r.t == TState::T1)
+    } else {
+        records.iter().position(|r| r.queue_op == QueueOp::First)
+    }
+    .unwrap_or(records.len());
     let have: Vec<Clock> = records[start..].iter().map(clock_from_record).collect();
     let want: Vec<Clock> = t.cycles.iter().map(clock_from_moo).collect();
     let show = opts.show;
@@ -586,7 +590,13 @@ fn run_test(
     }
 
     if show {
-        eprintln!("SHOW {} q{} {:02X?} `{}`\n{errors}", t.index, t.init.queue.len(), t.bytes, t.name);
+        eprintln!(
+            "SHOW {} q{} {:02X?} `{}`\n{errors}",
+            t.index,
+            t.init.queue.len(),
+            t.bytes,
+            t.name
+        );
         errors.clear();
     }
     if errors.is_empty() {

@@ -76,8 +76,13 @@ pub struct Cpu<B: Bus> {
     biu: biu::Biu,
     eu: eu::EuState,
     clocks: u64,
+    /// What the EU does to the queue on the current clock.
     queue_op: QueueOp,
     queue_byte: u8,
+    /// What it did on the clock before: the QS pins show a queue operation
+    /// one clock after it happens.
+    shown_op: QueueOp,
+    shown_byte: u8,
     trace: Option<Vec<Clock>>,
 }
 
@@ -92,6 +97,8 @@ impl<B: Bus> Cpu<B> {
             clocks: 0,
             queue_op: QueueOp::Idle,
             queue_byte: 0,
+            shown_op: QueueOp::Idle,
+            shown_byte: 0,
             trace: None,
         };
         cpu.reset();
@@ -111,7 +118,7 @@ impl<B: Bus> Cpu<B> {
     /// The registers, with `ip` as the address of the next instruction.
     pub fn registers(&self) -> Registers {
         let mut r = self.regs;
-        r.ip = self.biu.pc.wrapping_sub(self.biu.queue.len() as u16);
+        r.ip = self.ip();
         r.flags = (r.flags & crate::regs::flag::MASK) | crate::regs::flag::FIXED;
         r
     }
@@ -159,13 +166,28 @@ impl<B: Bus> Cpu<B> {
     }
 
     /// Spend one clock. Everything that takes time goes through here.
+    ///
+    /// The instruction loader runs first: when the EU has asked for the next
+    /// instruction and nothing else uses the queue on this clock, it takes
+    /// the first byte. Then the clock is recorded and the BIU moves on.
     pub(crate) fn tick(&mut self) {
+        if self.eu.want_fc
+            && self.queue_op == QueueOp::Idle
+            && let Some(b) = self.biu.queue.pop()
+        {
+            self.eu.want_fc = false;
+            self.eu.next_op = Some(b);
+            self.queue_op = QueueOp::First;
+            self.queue_byte = b;
+        }
         if self.trace.is_some() {
             let c = self.clock_state();
             if let Some(trace) = &mut self.trace {
                 trace.push(c);
             }
         }
+        self.shown_op = self.queue_op;
+        self.shown_byte = self.queue_byte;
         self.queue_op = QueueOp::Idle;
         self.biu_clock();
         self.bus.clock();
@@ -198,8 +220,8 @@ impl<B: Bus> Cpu<B> {
             aiowc: rd_phase && kind == BusKind::IoWrite,
             iowc: wr_late && kind == BusKind::IoWrite,
             inta: rd_phase && kind == BusKind::IntAck,
-            queue_op: self.queue_op,
-            queue_byte: self.queue_byte,
+            queue_op: self.shown_op,
+            queue_byte: self.shown_byte,
             queue: q,
             queue_len: bytes.len() as u8,
         }

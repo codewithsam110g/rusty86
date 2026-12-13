@@ -60,6 +60,9 @@ pub(super) struct Cycle {
     pub discard: bool,
     /// Owned by the EU (as opposed to a prefetch).
     pub eu: bool,
+    /// For an EU word at an odd address: the address of the high byte,
+    /// which the BIU fetches in a second cycle straight after this one.
+    pub split_hi: Option<u32>,
 }
 
 /// The 6-byte prefetch queue.
@@ -123,11 +126,15 @@ pub(super) struct Biu {
     /// Set when the EU's cycle has moved its data.
     pub eu_done: bool,
     pub eu_data: u16,
+    /// The first half of a split word has moved; the second is under way.
+    pub split_pending: bool,
     /// Prefetching is stopped (SUSP) until the next FLUSH.
     pub suspended: bool,
     /// Clocks left before a prefetch may start, when the queue holds 3-4 bytes.
     pub fetch_delay: u8,
     pub waits: u32,
+    /// The kind of the last cycle to finish.
+    pub last_kind: Option<BusKind>,
 }
 
 impl Biu {
@@ -157,7 +164,7 @@ impl Biu {
             .into_iter()
             .flatten()
         {
-            if c.kind == BusKind::Code && !c.discard && !matches!(self.t, TState::T4) {
+            if c.kind == BusKind::Code && !c.discard {
                 n += if c.word { 2 } else { 1 };
             }
         }
@@ -177,6 +184,7 @@ impl Biu {
             data: 0,
             discard: false,
             eu: false,
+            split_hi: None,
         }
     }
 }
@@ -208,16 +216,38 @@ impl<B: Bus> Cpu<B> {
             }
             TState::T4 => TState::Ti,
         };
+        // Fetched code reaches the queue during T4.
         if t == TState::T4 {
-            self.biu.cycle = None;
+            self.biu.last_kind = self.biu.cycle.map(|c| c.kind);
+            if let Some(c) = self.biu.cycle.take()
+                && c.kind == BusKind::Code
+                && !c.discard
+            {
+                self.biu.queue.push(c.data as u8);
+                self.biu.pc = self.biu.pc.wrapping_add(1);
+                if c.word {
+                    self.biu.queue.push((c.data >> 8) as u8);
+                    self.biu.pc = self.biu.pc.wrapping_add(1);
+                }
+            }
         }
 
         // The address phase moves on; T0 turns into T1 once the bus is free.
+        // A prefetch whose address phase is under way when the EU asks for
+        // the bus runs through T0 and is then dropped for the EU's cycle.
         if let Some((c, phase)) = self.biu.next {
             match phase {
                 Phase::Ts => self.biu.next = Some((c, Phase::T0)),
                 Phase::T0 => {
-                    if next_t == TState::Ti {
+                    if !c.eu
+                        && let Some(req) = self.biu.eu_request.take()
+                    {
+                        if c.kind == BusKind::Code {
+                            let n = if c.word { 2 } else { 1 };
+                            self.biu.fetch_pc = self.biu.fetch_pc.wrapping_sub(n);
+                        }
+                        self.biu.next = Some((req, Phase::Ts));
+                    } else if next_t == TState::Ti {
                         self.biu.next = None;
                         self.biu.cycle = Some(c);
                         self.biu.addr_latch = c.addr;
@@ -227,38 +257,38 @@ impl<B: Bus> Cpu<B> {
             }
         }
 
-        // An EU request takes over a prefetch still in its address phase.
-        if let (Some(req), Some((c, _))) = (self.biu.eu_request, self.biu.next)
-            && !c.eu
+        // The second half of a split word follows back to back.
+        if self.biu.next.is_none()
+            && next_t == TState::T3
+            && let Some(c) = self.biu.cycle
+            && c.eu
+            && let Some(hi) = c.split_hi
         {
-            if c.kind == BusKind::Code {
-                let n = if c.word { 2 } else { 1 };
-                self.biu.fetch_pc = self.biu.fetch_pc.wrapping_sub(n);
-            }
-            self.biu.next = Some((req, Phase::Ts));
-            self.biu.eu_request = None;
+            self.biu.next = Some((
+                Cycle {
+                    addr: hi,
+                    bhe: hi & 1 != 0,
+                    data: c.data >> 8,
+                    split_hi: None,
+                    ..c
+                },
+                Phase::Ts,
+            ));
         }
 
-        // Start a new address phase if the bus will be free for it.
-        let can_start = self.biu.next.is_none()
-            && matches!(next_t, TState::Ti | TState::T3 | TState::Tw | TState::T4);
+        // TS can overlap T3 of the cycle before, or come on an idle clock,
+        // but not on T4. A prefetch that did not start back to back with a
+        // prefetch before it waits one more clock.
+        let can_start =
+            self.biu.next.is_none() && matches!(next_t, TState::Ti | TState::T3 | TState::Tw);
+        let code_ok = !(t == TState::T4 && self.biu.last_kind == Some(BusKind::Code));
         if can_start {
             if let Some(req) = self.biu.eu_request.take() {
                 self.biu.next = Some((req, Phase::Ts));
-            } else if !self.biu.suspended && !self.eu.halted {
+            } else if !self.biu.suspended && !self.eu.halted && code_ok {
                 let fill = self.biu.queue_fill();
-                if fill <= 2 {
-                    self.biu.fetch_delay = 0;
+                if fill <= 4 {
                     self.biu.next = Some((self.biu.code_cycle(self.regs.cs), Phase::Ts));
-                } else if fill <= 4 {
-                    if self.biu.fetch_delay == 0 {
-                        self.biu.fetch_delay = 2;
-                    } else {
-                        self.biu.fetch_delay -= 1;
-                        if self.biu.fetch_delay == 0 {
-                            self.biu.next = Some((self.biu.code_cycle(self.regs.cs), Phase::Ts));
-                        }
-                    }
                 }
             }
         }
@@ -273,19 +303,12 @@ impl<B: Bus> Cpu<B> {
         };
         match c.kind {
             BusKind::Code => {
-                if !c.discard {
-                    if c.word {
-                        let lo = self.bus.read(c.addr);
-                        let hi = self.bus.read((c.addr + 1) & 0xF_FFFF);
-                        self.biu.queue.push(lo);
-                        self.biu.queue.push(hi);
-                        self.biu.pc = self.biu.pc.wrapping_add(2);
-                    } else {
-                        let b = self.bus.read(c.addr);
-                        self.biu.queue.push(b);
-                        self.biu.pc = self.biu.pc.wrapping_add(1);
-                    }
-                }
+                let lo = self.bus.read(c.addr) as u16;
+                c.data = if c.word {
+                    lo | (self.bus.read((c.addr + 1) & 0xF_FFFF) as u16) << 8
+                } else {
+                    lo
+                };
             }
             BusKind::MemRead => {
                 let lo = self.bus.read(c.addr) as u16;
@@ -323,21 +346,34 @@ impl<B: Bus> Cpu<B> {
             BusKind::Halt | BusKind::Passive => {}
         }
         if c.eu {
-            self.biu.eu_done = true;
-            self.biu.eu_data = c.data;
+            if c.split_hi.is_some() {
+                // The low byte is done; the high byte's cycle is under way.
+                self.biu.eu_data = c.data & 0xFF;
+                self.biu.split_pending = true;
+            } else if self.biu.split_pending {
+                self.biu.split_pending = false;
+                self.biu.eu_done = true;
+                self.biu.eu_data |= (c.data & 0xFF) << 8;
+            } else {
+                self.biu.eu_done = true;
+                self.biu.eu_data = c.data;
+            }
         }
         self.biu.cycle = Some(c);
     }
 
-    /// Run a bus cycle for the EU and wait until its data has moved.
-    pub(super) fn bus_cycle(
+    /// Start a bus cycle for the EU. A word whose low byte is at an odd
+    /// address goes as two byte cycles; `hi` is the high byte's address.
+    pub(super) fn bus_request(
         &mut self,
         kind: BusKind,
         seg: Option<SegReg>,
         addr: u32,
-        word: bool,
+        hi: Option<u32>,
         data: u16,
-    ) -> u16 {
+    ) {
+        let split = hi.is_some() && addr & 1 != 0;
+        let word = hi.is_some() && !split;
         let bhe = word || addr & 1 != 0;
         self.biu.eu_request = Some(Cycle {
             kind,
@@ -348,12 +384,20 @@ impl<B: Bus> Cpu<B> {
             data,
             discard: false,
             eu: true,
+            split_hi: if split { hi } else { None },
         });
         self.biu.eu_done = false;
-        while !self.biu.eu_done {
-            self.tick();
-        }
-        self.biu.eu_done = false;
-        self.biu.eu_data
+        self.biu.split_pending = false;
+    }
+
+    /// Whether the EU's cycle (both halves of a split word) is in T3 now
+    /// with its data about to move, or has moved.
+    pub(super) fn bus_last_t3(&self) -> bool {
+        self.biu
+            .cycle
+            .as_ref()
+            .is_some_and(|c| c.eu && c.split_hi.is_none())
+            && self.biu.eu_request.is_none()
+            && matches!(self.biu.t, TState::T3 | TState::Tw)
     }
 }
