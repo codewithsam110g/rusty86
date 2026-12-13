@@ -1,7 +1,67 @@
 # Open questions: getting rusty86 to a working point
 
 Answer inline (edit this file or reply in chat). Each question lists options; **Rec** is the option I'd pick and why.
-Nothing beyond this file has been built yet.
+Nothing beyond this file and `docs/workflow-proposal.md` has been built yet.
+
+## Update 2026-12-13: your goals, and what they change
+
+You answered at the goal level: **real-silicon-accurate internals**, ending in (1) a QEMU-like full PC that runs DOS
+and its games and (2) a teaching mode that steps through the pipeline and internals. The proposed workflow is in
+`docs/workflow-proposal.md`.
+
+### Picks that change (original questions below are kept for the record)
+
+- **Q1 Role:** emulator + disassembler + full PC + teaching debugger. Still no assembler.
+- **Q2 Working point:** becomes milestone M1 (instruction-level, every opcode, .COM programs). The end state is M6/M7.
+- **Q3 Machine:** a PC around the CPU from M4 (PIC, PIT, PPI, DMA, keyboard, speaker, MDA/CGA, floppy).
+- **Q6 Coverage:** every opcode including undefined ones, as the silicon behaves.
+- **Q7 Undefined flags:** match real silicon (SingleStepTests records them). Masking is only a temporary step inside M1.
+- **Q8 Timing:** cycle-accurate BIU and EU, with prefetch queue and bus status (M2).
+- **Q9 Interrupts:** full, including INTR/NMI, INTA bus cycles, trap, HLT and READY/wait states.
+- **Q10 Prefixes:** decoded as part of the instruction for the disassembler and M1; the cycle core reads them byte by byte from the queue as the chip does.
+- **Q13 I/O:** real device models from M4; the FFh stub stays for bare-CPU tests.
+- **Q20 CLI:** adds `pc` (boot a machine) and a GUI for the system and teaching modes.
+- **Q22 DOS shim:** kept only for program tests; real DOS is booted from disk images.
+- **Q24 Conformance:** SingleStepTests **8086** v1, final state and per-cycle traces, all opcodes it covers.
+- **Q29 Workflow:** one PR per milestone instead of one big PR.
+- **Q31 Docs:** README, design doc, decisions log and a short brief per milestone.
+
+### New questions
+
+33. **CPU variant.** (a) 8086 only; (b) 8086 now with an 8088 variant later (8-bit bus, 4-byte queue); (c) 8088 first.
+    **Rec:** (b). The 8086 has its own cycle-traced test suite and is this project's identity; an 8088 variant later lets
+    IBM PC/XT software and timing-sensitive demos run at true XT timing.
+34. **Reference machine for the full system.** (a) generic XT-class board with an 8086 (GLaBIOS supports such boards, e.g. Juko NEST N3);
+    (b) a specific 8086 machine such as the Amstrad PC1512, AT&T 6300/Olivetti M24 or IBM PS/2 Model 30;
+    (c) IBM PC/XT 5160, which needs the 8088 variant.
+    **Rec:** (a) first, (c) once the 8088 variant exists. Specific machines add non-standard video and chipsets.
+35. **Microcode approach.** (a) hand-written Rust routines that follow the microcode step by step, each tagged with its ROM address;
+    (b) an interpreter that runs the actual 21-bit microcode ROM words; (c) per-instruction cycle tables without microcode.
+    **Rec:** (a). Same timing as (b), readable for the teaching view, and no ROM dump in the repo. (b) could be an extra later.
+36. **Including the microcode listing.** The ROM contents are Intel's, extracted from die photos, with no licence stated.
+    Should the repo only reference ROM addresses (and link the disassembly), or include the listing? **Rec:** reference only.
+37. **Allowed references.** OK to use MartyPC (MIT) as a design reference for BIU and PC chipset behaviour, plus the reenigne
+    disassembly and Ken Shirriff's articles? I'd write our own code and cite sources, not copy. **Rec:** yes.
+38. **Functional step first.** (a) M1 instruction-level executor first, then the cycle core (runs .COM programs sooner, gives a
+    test oracle, ALU/flags reused); (b) go straight to the cycle core. **Rec:** (a).
+39. **BIOS and DOS images.** GLaBIOS is GPLv3 and FreeDOS is GPL; MS-DOS and IBM BIOS are copyrighted.
+    (a) never bundle; download scripts for the open ones, and you supply others; (b) bundle the open ones.
+    **Rec:** (a). It keeps rusty86's own licence free (see Q32).
+40. **GUI technology.** (a) egui (native window + WASM later) for both the system screen and teaching views; (b) a terminal UI
+    (ratatui) for teaching and a separate window for the system; (c) web-first. **Rec:** (a). This adds runtime crates
+    (likely egui/eframe, a pixel renderer, cpal for audio); I'll list them for your yes when M3/M5 start.
+41. **Software targets.** Which DOS programs and games matter to you? They become the L6 regression list. Any demos (e.g. 8088 MPH, Area 5150) as stretch goals?
+42. **Video adapters.** (a) CGA first (most games), then MDA/Hercules; (b) MDA text first. **Rec:** MDA text for BIOS/DOS bring-up, then CGA as the main target.
+43. **Real hardware.** Do you have an 8086/8088 and an ArduinoX86-style rig? Then gaps in the test suite (wait states, interrupts) could be checked
+    against silicon instead of only datasheets. **Rec:** optional; datasheets and microcode analysis cover it otherwise.
+44. **Performance target.** Cycle-accurate at 4.77 MHz is light work. What should the floor be: real time, or a multiple (e.g. 10× real time in release) so the teaching UI and fast-forward stay smooth? **Rec:** ≥10× real time for the bare CPU.
+45. **Workspace layout.** (a) cargo workspace with core / machine / dos / cli / gui crates as in the proposal; (b) one crate with modules.
+    **Rec:** (a), so the core can be used in the browser and by others without the GUI.
+
+### Still open from the first round
+
+Q4 (which manuals), Q5 (disassembly syntax), Q16 (OK to clean up existing names), Q19 (runtime crates; now also see Q40),
+Q25 (your local `/asm` folder), Q30 (AI co-author trailer in commits), Q32 (licence).
 
 ## Where the repo stands today (main @ 3e3c0d1, 2025-09-10)
 
