@@ -7,7 +7,7 @@
 //! assembled with NASM (skipped without it unless RUSTY86_NASM_REQUIRED is
 //! set).
 
-use rusty86_machine::{CPU_HZ, Config, Pc};
+use rusty86_machine::{CPU_HZ, Config, Pc, speaker};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -263,4 +263,28 @@ fn the_bios_draws_in_both_graphics_modes() {
     assert_eq!(g.border, 1);
     let bands: Vec<u8> = [10, 60, 110, 160].iter().map(|&y| at(&g, 100, y)).collect();
     assert_eq!(bands, [1, 3, 5, 7]);
+}
+
+#[test]
+fn the_bios_beeps_an_a_after_its_self_tests() {
+    let Some(bios) = rom() else { return };
+    let mut pc = Pc::new(&Config::new(bios)).unwrap();
+    let mut sound = Vec::new();
+    // The beep comes about six and a half seconds after power on.
+    for _ in 0..100 {
+        pc.run_for(CPU_HZ as u64 / 10);
+        sound.extend(pc.take_sound());
+    }
+    let first = sound.iter().position(|&s| s > 0.5);
+    let last = sound.iter().rposition(|&s| s > 0.5);
+    let (Some(first), Some(last)) = (first, last) else {
+        panic!("no beep in ten seconds: {:#?}", pc.screen_text());
+    };
+    let beep = &sound[first..=last];
+    let seconds = beep.len() as f64 / speaker::RATE as f64;
+    let hz = speaker::crossings_hz(beep);
+    // GLaBIOS's beep is A5, 880 Hz.
+    assert!((hz - 880.0).abs() < 10.0, "{hz} Hz for {seconds} s");
+    // A quarter of a second, timed by the BIOS from the timer.
+    assert!((seconds - 0.25).abs() < 0.02, "{seconds} s");
 }

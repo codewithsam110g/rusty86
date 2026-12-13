@@ -15,6 +15,7 @@ pub mod fdc;
 pub mod pic;
 pub mod pit;
 pub mod ppi;
+pub mod speaker;
 
 use rusty86_core::{Bus, Cpu, StepResult};
 
@@ -84,6 +85,7 @@ pub struct Board {
     pub dma: dma::Dma,
     pub ppi: ppi::Ppi,
     pub fdc: fdc::Fdc,
+    pub speaker: speaker::Speaker,
     /// NMI mask register at A0h.
     pub nmi_enabled: bool,
     /// CPU clocks since power on.
@@ -112,6 +114,7 @@ impl Board {
             dma: dma::Dma::new(),
             ppi: ppi::Ppi::new(config.switches()),
             fdc: fdc::Fdc::new(config.floppies.min(4) as usize),
+            speaker: speaker::Speaker::new(),
             nmi_enabled: false,
             clocks: 0,
             refresh_line: false,
@@ -246,6 +249,8 @@ impl Bus for Board {
             self.floppy_dma();
         }
         self.pic.set_line(6, self.fdc.irq());
+        self.speaker
+            .clock(self.ppi.speaker_data() && self.pit.counters[2].out());
     }
 }
 
@@ -316,6 +321,12 @@ impl Pc {
     /// The disk in floppy drive `n`, and whether it has been written.
     pub fn floppy(&self, n: usize) -> Option<(&[u8], bool)> {
         self.cpu.bus.fdc.disk(n)
+    }
+
+    /// The speaker's sound since the last call, as samples from 0 to 1 at
+    /// [`speaker::RATE`] a second; at most a second is kept.
+    pub fn take_sound(&mut self) -> Vec<f32> {
+        self.cpu.bus.speaker.take()
     }
 
     /// The text on the CGA screen.
