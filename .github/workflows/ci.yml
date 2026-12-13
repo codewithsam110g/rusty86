@@ -40,8 +40,15 @@ jobs:
           key: sst-${{ hashFiles('scripts/fetch-singlesteptests.sh') }}
       - name: Fetch SingleStepTests
         run: scripts/fetch-singlesteptests.sh
+      - uses: actions/cache@v4
+        with:
+          path: roms
+          key: roms-${{ hashFiles('scripts/fetch-glabios.sh') }}
+      - name: Fetch GLaBIOS
+        run: test -f roms/GLABIOS_0.4.2_8T.ROM || scripts/fetch-glabios.sh
       - name: Test
         env:
+          RUSTY86_BIOS_REQUIRED: "1"
           RUSTY86_SST_REQUIRED: "1"
           RUSTY86_NASM_REQUIRED: "1"
         run: cargo test --workspace --release
