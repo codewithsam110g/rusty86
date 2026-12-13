@@ -25,6 +25,9 @@ Usage:
       Walk through a .COM program one clock, bus cycle, microcode line or
       instruction at a time, forwards and back. Program input is empty and
       output is kept to show on request.
+  rusty86 teach --bios FILE
+      The same for the whole PC from power on, with what the interrupt
+      controller, timer, DMA, speaker and CGA beam do on each clock.
   rusty86 pc --bios FILE [--floppy IMAGE] [--seconds S] [--ram KB] [--floppies N]
              [--wav OUT]
       Power on an XT-class PC with an 8086 and the given BIOS ROM, with a
@@ -220,8 +223,11 @@ fn main() -> ExitCode {
         Some("debug") => load(&args[1..])
             .and_then(debug::repl)
             .map(|()| ExitCode::SUCCESS),
+        Some("teach") if args.get(1).is_some_and(|a| a == "--bios") => {
+            teach::pc(&args[1..]).map(|()| ExitCode::SUCCESS)
+        }
         Some("teach") => load_buffered(&args[1..])
-            .and_then(teach::repl)
+            .and_then(teach::program)
             .map(|()| ExitCode::SUCCESS),
         Some("disasm") => disasm(&args[1..]),
         Some("pc") => pc::run(&args[1..]),
