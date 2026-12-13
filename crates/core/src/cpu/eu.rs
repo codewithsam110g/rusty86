@@ -141,7 +141,7 @@ impl<B: Bus> Cpu<B> {
         } else if self.interrupt_pending() {
             // Two INTA cycles; the vector comes on the second.
             self.line_bus(0x19a, BusKind::IntAck, None, 0, None, 0);
-            self.line(0x19b);
+            self.line_susp(0x19b);
             let v = self.line_bus(0x19c, BusKind::IntAck, None, 0, None, 0) as u8;
             self.interrupt(v);
             true
@@ -260,8 +260,24 @@ impl<B: Bus> Cpu<B> {
     }
 
     /// Stop prefetching ahead of a change of flow.
-    pub(super) fn suspend(&mut self) {
+    /// A SUSP line: prefetching stops from this clock on, and a prefetch
+    /// still in its address phase is dropped. The line holds until a bus
+    /// cycle under way has finished.
+    pub(super) fn line_susp(&mut self, mc: u16) {
+        self.eu.mc = mc;
         self.biu.suspended = true;
+        self.biu.cancel_prefetch();
+        self.tick();
+        while self.biu.cycle.is_some() {
+            self.tick();
+        }
+    }
+
+    /// A CORR line: it takes two clocks.
+    pub(super) fn line_corr(&mut self, mc: u16) {
+        self.eu.mc = mc;
+        self.tick();
+        self.tick();
     }
 
     /// Empty the queue and continue fetching at `ip` in the current CS.
@@ -480,8 +496,7 @@ impl<B: Bus> Cpu<B> {
     /// Enter an interrupt handler (the INTR routine and FARCALL2): read the
     /// vector, push flags, CS and IP, clear IF and TF, and jump.
     pub(super) fn interrupt(&mut self, vector: u8) {
-        self.line(0x19d);
-        self.suspend();
+        self.line_susp(0x19d);
         self.line(0x19e);
         self.line(0x19f);
         let addr = vector as u16 * 4;
@@ -504,7 +519,7 @@ impl<B: Bus> Cpu<B> {
     /// `cs:ip`.
     pub(super) fn far_call2(&mut self, cs: u16, ip: u16, sp: u16) {
         let ret_ip = self.ip();
-        self.line(0x06c);
+        self.line_corr(0x06c);
         let sp = sp.wrapping_sub(2);
         let ret_cs = self.regs.cs;
         self.wr(0x06d, SegReg::SS, sp, Width::Word, ret_cs);

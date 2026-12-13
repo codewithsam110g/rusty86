@@ -157,6 +157,17 @@ impl Biu {
         }
     }
 
+    /// Drop a prefetch that is still in its address phase.
+    pub fn cancel_prefetch(&mut self) {
+        if let Some((c, _)) = self.next
+            && c.kind == BusKind::Code
+        {
+            let n = if c.word { 2 } else { 1 };
+            self.fetch_pc = self.fetch_pc.wrapping_sub(n);
+            self.next = None;
+        }
+    }
+
     /// Bytes queued plus bytes on their way.
     fn queue_fill(&self) -> usize {
         let mut n = self.queue.len();

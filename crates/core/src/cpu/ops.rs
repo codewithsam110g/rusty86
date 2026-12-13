@@ -374,8 +374,7 @@ impl<B: Bus> Cpu<B> {
             }
             0xC1 | 0xC3 => {
                 let ip = self.pop_line(0x0bc);
-                self.line(0x0bd);
-                self.suspend();
+                self.line_susp(0x0bd);
                 self.jump(ip);
                 self.line(0x0be);
                 self.rni(0x0bf);
@@ -620,9 +619,8 @@ impl<B: Bus> Cpu<B> {
             0xE8 => {
                 let lo = self.line_q(0x07c) as u16;
                 let hi = self.line_q(0x07d) as u16;
-                self.line(0x07e);
-                self.suspend();
-                self.line(0x07f);
+                self.line_susp(0x07e);
+                self.line_corr(0x07f);
                 let ret = self.ip();
                 self.line(0x080);
                 self.jump(ret.wrapping_add(lo | hi << 8));
@@ -651,8 +649,7 @@ impl<B: Bus> Cpu<B> {
                 let ip = lo | hi << 8;
                 let lo = self.line_q(0x0e2) as u16;
                 let hi = self.line_q(0x0e3) as u16;
-                self.line(0x0e4);
-                self.suspend();
+                self.line_susp(0x0e4);
                 self.line(0x0e5);
                 self.regs.cs = lo | hi << 8;
                 self.jump(ip);
@@ -751,9 +748,8 @@ impl<B: Bus> Cpu<B> {
     /// RELJMP (0D2-0D5): stop prefetching, correct the PC for the queue,
     /// add the displacement and refill the queue from there.
     fn rel_jump(&mut self, rel: u16) {
-        self.line(0x0d2);
-        self.suspend();
-        self.line(0x0d3);
+        self.line_susp(0x0d2);
+        self.line_corr(0x0d3);
         let ip = self.ip();
         self.line(0x0d4);
         self.jump(ip.wrapping_add(rel));
@@ -762,8 +758,7 @@ impl<B: Bus> Cpu<B> {
 
     /// FARCALL (06B), then FARCALL2.
     fn far_call(&mut self, cs: u16, ip: u16) {
-        self.line(0x06b);
-        self.suspend();
+        self.line_susp(0x06b);
         let sp = self.regs.sp;
         self.far_call2(cs, ip, sp);
     }
@@ -772,8 +767,7 @@ impl<B: Bus> Cpu<B> {
     /// Ends with the return to the caller.
     fn far_ret(&mut self, far: bool) {
         let ip = self.pop_line(0x0c2);
-        self.line(0x0c3);
-        self.suspend();
+        self.line_susp(0x0c3);
         if far {
             self.line(0x0c4);
             self.pen();
@@ -796,6 +790,11 @@ impl<B: Bus> Cpu<B> {
     fn group3(&mut self, op: u8) {
         let w = Width::from_w(op);
         let mut m = self.modrm();
+        // These groups pick their routine from the reg field, which
+        // costs a clock that a memory operand's EA calculation hides.
+        if m.is_reg() {
+            self.tick();
+        }
         let v = self.ea(&mut m, w, true);
         match m.reg {
             // TEST r/m,imm (098-09B)
@@ -950,6 +949,11 @@ impl<B: Bus> Cpu<B> {
     fn group45(&mut self, op: u8) {
         let w = Width::from_w(op);
         let mut m = self.modrm();
+        // These groups pick their routine from the reg field, which
+        // costs a clock that a memory operand's EA calculation hides.
+        if m.is_reg() {
+            self.tick();
+        }
         match m.reg {
             // INC/DEC r/m (020-022)
             0 | 1 => {
@@ -965,9 +969,8 @@ impl<B: Bus> Cpu<B> {
             // CALL r/m (074-07A)
             2 => {
                 let target = self.ea(&mut m, w, true);
-                self.line(0x074);
-                self.suspend();
-                self.line(0x075);
+                self.line_susp(0x074);
+                self.line_corr(0x075);
                 let ret = self.ip();
                 self.line(0x076);
                 let sp = self.regs.sp;
@@ -989,8 +992,7 @@ impl<B: Bus> Cpu<B> {
             // JMP r/m (0D8-0D9)
             4 => {
                 let target = self.ea(&mut m, w, true);
-                self.line(0x0d8);
-                self.suspend();
+                self.line_susp(0x0d8);
                 self.jump(target);
                 self.rni(0x0d9);
             }
@@ -999,14 +1001,12 @@ impl<B: Bus> Cpu<B> {
                 let (ip, cs) = if m.is_reg() {
                     let (ip, cs) = self.far_pointer_reg(&m);
                     self.line(0x0dc);
-                    self.line(0x0dd);
-                    self.suspend();
+                    self.line_susp(0x0dd);
                     (ip, cs)
                 } else {
                     let ip = self.ea(&mut m, Width::Word, true);
                     self.line(0x0dc);
-                    self.line(0x0dd);
-                    self.suspend();
+                    self.line_susp(0x0dd);
                     let cs = self.rd(0x0de, m.seg, m.ea.wrapping_add(2), Width::Word);
                     (ip, cs)
                 };
