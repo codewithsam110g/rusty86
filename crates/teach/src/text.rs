@@ -2,6 +2,7 @@
 
 use crate::{Executed, Machine, Session};
 use rusty86_core::{BusKind, Clock, QueueOp, Registers, TState, regs::flag};
+use rusty86_machine::Signals;
 
 /// Column headings for [`clock_row`].
 pub const CLOCK_HEADER: &str = "clock  T   status  addr   seg  cmd   queue op  queue          line";
@@ -84,6 +85,44 @@ pub fn clock_row(n: usize, c: &Clock) -> String {
     )
 }
 
+/// Column headings for [`signals_columns`], which follow the clock's own
+/// columns in the PC.
+pub const SIGNALS_HEADER: &str = "| irr isr int  pit dma spk  beam";
+
+/// The rest of the PC on one clock: the interrupt controller's waiting and
+/// in-service bits and its INTR output, the timer's three outputs (1 high),
+/// DMA (R a refresh read, F a floppy byte), the speaker, and the CGA beam's
+/// line and dot (with v in vertical retrace and o outside the picture).
+pub fn signals_columns(s: &Signals) -> String {
+    let pit: String = s.pit.iter().map(|&o| if o { '1' } else { '0' }).collect();
+    let dma = if s.refresh {
+        "R"
+    } else if s.floppy_dma {
+        "F"
+    } else {
+        "."
+    };
+    let beam_mark = if s.vertical_retrace {
+        "v"
+    } else if s.outside_picture {
+        "o"
+    } else {
+        " "
+    };
+    format!(
+        "| {:02X}  {:02X}  {:<3}  {pit} {dma:<3} {:<3}  {:>3}:{:<3} {beam_mark}",
+        s.irr,
+        s.isr,
+        if s.intr { "INT" } else { "" },
+        if s.speaker { "*" } else { "." },
+        s.beam.0,
+        s.beam.1,
+    )
+}
+
+/// The width of a clock row with every column full.
+pub const ROW_WIDTH: usize = 72;
+
 /// The registers on two lines.
 pub fn registers(r: &Registers) -> String {
     let flags: String = [
@@ -129,8 +168,14 @@ pub fn view<M: Machine>(s: &Session<M>, context: usize) -> String {
     let pos = s.clock().map_or(0, |(i, _)| i);
     let mut out = heading(e);
     out.push('\n');
+    let system = !e.signals.is_empty();
     out.push_str("   ");
     out.push_str(CLOCK_HEADER);
+    if system {
+        // Line the system columns up after the widest clock row.
+        out.push_str(&" ".repeat(ROW_WIDTH.saturating_sub(CLOCK_HEADER.len())));
+        out.push_str(SIGNALS_HEADER);
+    }
     out.push('\n');
     let from = pos.saturating_sub(context);
     let to = (pos + context + 1).min(e.clocks.len());
@@ -140,7 +185,12 @@ pub fn view<M: Machine>(s: &Session<M>, context: usize) -> String {
     for (i, c) in e.clocks.iter().enumerate().take(to).skip(from) {
         let mark = if i == pos { " > " } else { "   " };
         out.push_str(mark);
-        out.push_str(&clock_row(i, c));
+        let row = clock_row(i, c);
+        out.push_str(&row);
+        if let Some(g) = e.signals.get(i) {
+            out.push_str(&" ".repeat(ROW_WIDTH.saturating_sub(row.len())));
+            out.push_str(&signals_columns(g));
+        }
         out.push('\n');
     }
     if to < e.clocks.len() {

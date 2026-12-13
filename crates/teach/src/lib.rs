@@ -8,12 +8,18 @@
 //! instruction before, which gives the same clocks because the machine is
 //! deterministic.
 //!
+//! In the whole PC ([`Pc`]) each clock also carries what the rest of the
+//! board was doing ([`Signals`]): the interrupt controller, the timer, DMA,
+//! the speaker and the CGA beam, so they can be read on one timeline with
+//! the CPU's bus cycles.
+//!
 //! The front ends (the `rusty86 teach` command and the window) only draw
 //! what a session reports.
 
 use rusty86_core::regs::phys;
 use rusty86_core::{Bus, Clock, Cpu, Registers, TState, disassemble};
 use rusty86_dos::{Console, Dos, Event};
+use rusty86_machine::{Pc, Signals};
 use std::collections::VecDeque;
 
 pub mod text;
@@ -25,6 +31,33 @@ pub trait Machine: Clone {
     fn cpu_mut(&mut self) -> &mut Cpu<Self::Bus>;
     /// Run one instruction. Returns `false` once nothing more will run.
     fn step(&mut self) -> bool;
+    /// Start recording what the rest of the machine does on each clock,
+    /// for machines that have more than memory.
+    fn record_signals(&mut self) {}
+    /// The signals recorded since the last call, one for each clock.
+    fn take_signals(&mut self) -> Vec<Signals> {
+        Vec::new()
+    }
+}
+
+impl Machine for Pc {
+    type Bus = rusty86_machine::Board;
+    fn cpu(&self) -> &Cpu<Self::Bus> {
+        &self.cpu
+    }
+    fn cpu_mut(&mut self) -> &mut Cpu<Self::Bus> {
+        &mut self.cpu
+    }
+    fn step(&mut self) -> bool {
+        self.cpu.step();
+        true
+    }
+    fn record_signals(&mut self) {
+        self.cpu.bus.record_signals(true);
+    }
+    fn take_signals(&mut self) -> Vec<Signals> {
+        self.cpu.bus.take_signals()
+    }
 }
 
 impl<B: Bus + Clone> Machine for Cpu<B> {
@@ -65,7 +98,18 @@ pub enum Unit {
     Line,
     /// To the first clock of the next instruction.
     Instruction,
+    /// Forward to the next interrupt acknowledge cycle (the CPU answering
+    /// the interrupt controller), however many instructions away. Back,
+    /// the same as [`Unit::Instruction`].
+    Interrupt,
+    /// Forward to the start of the next I/O read or write cycle. Back, the
+    /// same as [`Unit::Instruction`].
+    Io,
 }
+
+/// How many instructions [`Unit::Interrupt`] and [`Unit::Io`] look through
+/// before giving up.
+pub const SEARCH_LIMIT: u64 = 1_000_000;
 
 /// One instruction as it ran: where, what, the registers either side and
 /// every clock it took.
@@ -81,6 +125,9 @@ pub struct Executed {
     pub before: Registers,
     pub after: Registers,
     pub clocks: Vec<Clock>,
+    /// The rest of the machine on each clock, when it records it: one for
+    /// each of `clocks`.
+    pub signals: Vec<Signals>,
 }
 
 /// Snapshots are taken every this many instructions.
@@ -108,6 +155,7 @@ impl<M: Machine> Session<M> {
     /// is a clock to show.
     pub fn new(mut machine: M) -> Self {
         machine.cpu_mut().record_clocks(true);
+        machine.record_signals();
         let mut s = Session {
             machine,
             current: None,
@@ -163,6 +211,7 @@ impl<M: Machine> Session<M> {
         let decoded = disassemble(&bytes, before.ip);
         let running = self.machine.step();
         let clocks = self.machine.cpu_mut().take_clocks();
+        let signals = self.machine.take_signals();
         let after = self.machine.cpu().registers();
         if !running {
             self.ended = true;
@@ -180,14 +229,21 @@ impl<M: Machine> Session<M> {
             before,
             after,
             clocks,
+            signals,
         });
         self.count += 1;
         self.pos = 0;
         true
     }
 
-    /// Move forward by `unit`. Returns `false` if nothing more can run.
+    /// Move forward by `unit`. Returns `false` if nothing more can run,
+    /// or if an interrupt or I/O cycle was not found within
+    /// [`SEARCH_LIMIT`] instructions (the session is then left at the last
+    /// instruction it ran).
     pub fn forward(&mut self, unit: Unit) -> bool {
+        if matches!(unit, Unit::Interrupt | Unit::Io) {
+            return self.find(unit);
+        }
         let Some(cur) = &self.current else {
             return self.run_one();
         };
@@ -197,7 +253,7 @@ impl<M: Machine> Session<M> {
             Unit::Clock => Some(self.pos + 1),
             Unit::Line => (self.pos + 1..clocks.len()).find(|&i| clocks[i].mc != here.mc),
             Unit::BusCycle => (self.pos + 1..clocks.len()).find(|&i| clocks[i].t == TState::T1),
-            Unit::Instruction => None,
+            Unit::Instruction | Unit::Interrupt | Unit::Io => None,
         };
         match next {
             Some(i) if i < clocks.len() => {
@@ -240,7 +296,7 @@ impl<M: Machine> Session<M> {
                 }
             }
             Unit::BusCycle => (0..self.pos).rev().find(|&i| clocks[i].t == TState::T1),
-            Unit::Instruction => None,
+            Unit::Instruction | Unit::Interrupt | Unit::Io => None,
         };
         if let Some(p) = prev {
             self.pos = p;
@@ -252,10 +308,43 @@ impl<M: Machine> Session<M> {
         if index == 0 || !self.rewind_to(index - 1) {
             return false;
         }
-        if unit != Unit::Instruction {
+        if !matches!(unit, Unit::Instruction | Unit::Interrupt | Unit::Io) {
             self.pos = self.current.as_ref().map_or(0, |c| c.clocks.len() - 1);
         }
         true
+    }
+
+    /// Move to the next clock that starts the bus cycle `unit` looks for.
+    fn find(&mut self, unit: Unit) -> bool {
+        let hit = |c: &Clock| {
+            c.t == TState::T1
+                && match unit {
+                    Unit::Interrupt => c.status == rusty86_core::BusKind::IntAck,
+                    _ => matches!(
+                        c.status,
+                        rusty86_core::BusKind::IoRead | rusty86_core::BusKind::IoWrite
+                    ),
+                }
+        };
+        let mut from = match &self.current {
+            Some(_) => self.pos + 1,
+            None => 0,
+        };
+        for _ in 0..SEARCH_LIMIT {
+            if self.current.is_none() && !self.run_one() {
+                return false;
+            }
+            let cur = self.current.as_ref().expect("an instruction ran");
+            if let Some(i) = (from..cur.clocks.len()).find(|&i| hit(&cur.clocks[i])) {
+                self.pos = i;
+                return true;
+            }
+            if !self.run_one() {
+                return false;
+            }
+            from = 0;
+        }
+        false
     }
 
     /// Show instruction `target` again by restoring the nearest snapshot
@@ -379,6 +468,64 @@ mod tests {
         assert_eq!(i.index, 0);
         assert_eq!(s.clock().unwrap().0, i.clocks.len() - 1);
         assert!(!s.back(Unit::Instruction));
+    }
+
+    /// A ROM that sets the interrupt controller and timer 0 going (a tick
+    /// every 400 clocks), then waits in HLT; its handler sends EOI.
+    fn pc() -> Pc {
+        let code = [
+            0xB0, 0x13, 0xE6, 0x20, 0xB0, 0x08, 0xE6, 0x21, 0xB0, 0x09, 0xE6, 0x21, 0xB0, 0xFE,
+            0xE6, 0x21, 0xB0, 0x34, 0xE6, 0x43, 0xB0, 0x64, 0xE6, 0x40, 0x30, 0xC0, 0xE6, 0x40,
+            0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x04, 0xC7, 0x06, 0x20, 0x00, 0x35,
+            0x00, 0xC7, 0x06, 0x22, 0x00, 0x80, 0xFF, 0xFB, 0xF4, 0xEB, 0xFD, 0xB0, 0x20, 0xE6,
+            0x20, 0xCF,
+        ];
+        let mut rom = vec![0xFF; 0x800];
+        rom[..code.len()].copy_from_slice(&code);
+        rom[0x7F0..0x7F5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x80, 0xFF]);
+        Pc::new(&rusty86_machine::Config::new(rom)).unwrap()
+    }
+
+    #[test]
+    fn in_the_pc_every_clock_has_the_boards_signals() {
+        let mut s = Session::new(pc());
+        for _ in 0..40 {
+            let i = s.instruction().unwrap();
+            assert_eq!(i.signals.len(), i.clocks.len(), "{}", i.text);
+            assert!(
+                i.signals
+                    .iter()
+                    .zip(&i.clocks)
+                    .all(|(g, c)| g.clock == c.n + 1)
+            );
+            s.forward(Unit::Instruction);
+        }
+    }
+
+    #[test]
+    fn io_and_interrupt_steps_find_those_bus_cycles() {
+        let mut s = Session::new(pc());
+        assert!(s.forward(Unit::Io));
+        let (_, c) = s.clock().unwrap();
+        assert_eq!((c.status, c.addr), (rusty86_core::BusKind::IoWrite, 0x20));
+        assert!(s.forward(Unit::Io));
+        assert_eq!(s.clock().unwrap().1.addr, 0x21);
+
+        assert!(s.forward(Unit::Interrupt));
+        let i = s.instruction().unwrap();
+        let (n, c) = s.clock().unwrap();
+        assert_eq!((c.t, c.status), (TState::T1, rusty86_core::BusKind::IntAck));
+        // The controller's INTR was up, from timer 0 on IR0.
+        assert!(i.signals[n].intr && i.signals[n].irr & 1 == 1);
+        // The next one is the second INTA cycle of the same answer.
+        let first = c.n;
+        assert!(s.forward(Unit::Interrupt));
+        let c = s.clock().unwrap().1;
+        assert!(c.n > first && c.n < first + 20, "{} {}", first, c.n);
+        // Then the handler's EOI is the next I/O.
+        assert!(s.forward(Unit::Io));
+        let c = s.clock().unwrap().1;
+        assert_eq!((c.status, c.addr), (rusty86_core::BusKind::IoWrite, 0x20));
     }
 
     #[test]

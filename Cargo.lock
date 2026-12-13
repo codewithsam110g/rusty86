@@ -4265,6 +4265,7 @@ version = "0.1.0"
 dependencies = [
  "rusty86-core",
  "rusty86-dos",
+ "rusty86-machine",
 ]
 
 [[package]]
