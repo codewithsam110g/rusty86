@@ -137,10 +137,10 @@ pub fn view<M: Machine>(s: &Session<M>, context: usize) -> String {
     if from > 0 {
         out.push_str(&format!("   ({from} earlier clocks)\n"));
     }
-    for i in from..to {
+    for (i, c) in e.clocks.iter().enumerate().take(to).skip(from) {
         let mark = if i == pos { " > " } else { "   " };
         out.push_str(mark);
-        out.push_str(&clock_row(i, &e.clocks[i]));
+        out.push_str(&clock_row(i, c));
         out.push('\n');
     }
     if to < e.clocks.len() {
