@@ -22,9 +22,8 @@
 //!
 //! `RUSTY86_SST_FILTER=F6.6,A4` restricts a run to those files.
 //! `RUSTY86_SST_UNDEFINED_FLAGS=1` also checks flags Intel documents as
-//! undefined. `RUSTY86_SST_CLOCKS=1` also compares the bus trace clock by
-//! clock; until the core's timing is finished the default checks only the
-//! final state.
+//! undefined. Each test's bus trace is also compared clock by clock;
+//! `RUSTY86_SST_CLOCKS=0` checks only the final state.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -644,7 +643,7 @@ fn run_suite(subdir: &str) {
     let revoked = read_revoked(&dir);
     let opts = Options {
         undefined_flags: std::env::var("RUSTY86_SST_UNDEFINED_FLAGS").is_ok_and(|v| v == "1"),
-        clocks: std::env::var("RUSTY86_SST_CLOCKS").is_ok_and(|v| v == "1"),
+        clocks: std::env::var("RUSTY86_SST_CLOCKS").map_or(true, |v| v != "0"),
         show: std::env::var("RUSTY86_SST_SHOW").is_ok_and(|v| v == "1"),
     };
     let filter: Option<Vec<String>> = std::env::var("RUSTY86_SST_FILTER")

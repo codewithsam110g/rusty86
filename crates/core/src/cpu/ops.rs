@@ -499,10 +499,12 @@ impl<B: Bus> Cpu<B> {
                 self.line(0x175);
                 self.line(0x176);
                 self.pen();
-                let al = self.regs.ax & 0xFF;
-                if !self.cord(Width::Byte, 0, al, base as u16) {
+                let mut t = Temps::new(Width::Byte, self.eu.rep.is_some());
+                t.c = self.regs.ax & 0xFF;
+                t.b = base as u16;
+                if !self.cord(&mut t) {
                     self.aam(base);
-                    self.interrupt(0);
+                    self.divide_error();
                     return;
                 }
                 self.line(0x177);
@@ -1222,142 +1224,282 @@ impl<B: Bus> Cpu<B> {
         self.pen();
     }
 
-    /// CORD (188-197): the shift-and-subtract loop. Returns false on a
-    /// divide overflow. Timing is approximate until calibrated.
-    fn cord(&mut self, w: Width, hi: u16, lo: u16, d: u16) -> bool {
+    /// CORD (188-197): the shift-and-subtract loop on the temporaries.
+    /// `t.a:t.c` is the dividend and `t.b` the divisor; it leaves the
+    /// complemented quotient in `t.c` and the remainder in `t.a`. Returns
+    /// false on a divide overflow, after jumping to INT0.
+    fn cord(&mut self, t: &mut Temps) -> bool {
         self.line(0x188);
+        // 189: the trial subtraction sets CY when it borrows.
         self.line(0x189);
-        let overflow = d == 0 || hi as u32 >= d as u32;
-        if overflow {
-            self.line(0x18a);
+        t.cy = t.a < t.b;
+        let mut count = t.bits - 1;
+        self.line(0x18a);
+        if !t.cy {
             self.pen();
             return false;
         }
-        let _ = lo;
-        for _ in 0..w.bits() {
-            for mc in 0x18b..0x191 {
-                self.line(mc);
+        loop {
+            self.line(0x18b);
+            self.line(0x18c);
+            t.c = t.lrcy(t.c);
+            self.line(0x18d);
+            t.a = t.lrcy(t.a);
+            self.line(0x18e);
+            let diff = t.a.wrapping_sub(t.b) & t.mask;
+            let borrow = t.a < t.b;
+            if t.cy {
+                // A bit came out of the top: the subtraction always fits.
+                self.pen();
+                self.line(0x195);
+                t.cy = false;
+            } else {
+                self.line(0x18f);
+                t.cy = borrow;
+                self.line(0x190);
+                if t.cy {
+                    self.line(0x191);
+                    if count != 0 {
+                        count -= 1;
+                        self.pen();
+                        continue;
+                    }
+                    break;
+                }
+                self.pen();
             }
+            self.line(0x196);
+            t.a = diff;
+            if count != 0 {
+                count -= 1;
+                self.pen();
+                continue;
+            }
+            self.line(0x197);
+            self.pen();
+            break;
         }
+        self.line(0x192);
+        self.line(0x193);
+        t.c = t.lrcy(t.c);
         self.line(0x194);
         self.pen();
         true
     }
 
+    /// The jump to INT0 (1A7) and on to the interrupt routine. The traces
+    /// show one extra clock over the two lines, not two; which jump it
+    /// belongs to cannot be told from the bus.
+    fn divide_error(&mut self) {
+        self.pen();
+        self.line(0x1a7);
+        self.interrupt(0);
+    }
+
+    /// MUL and IMUL (150-157), with PREIMUL, CORX, NEGATE and the
+    /// carry/overflow checks. The temporaries decide the path and so the
+    /// timing; the registers and flags get the result from `multiply`.
     fn mul_lines(&mut self, w: Width, v: u16, signed: bool) {
-        let a = self.get_reg(0, w);
+        let mut t = Temps::new(w, self.eu.rep.is_some());
         self.line(0x150);
+        t.c = self.get_reg(0, w) & t.mask;
         self.line(0x151);
-        let mr = if signed {
+        t.b = v & t.mask;
+        t.cy = t.c & t.top != 0;
+        if signed {
             self.pen();
-            self.preimul(w, a, v)
-        } else {
-            a & w.mask() as u16
-        };
+            self.preimul(&mut t);
+        }
         self.line(0x152);
         self.pen();
-        self.corx(w, mr, v);
-        self.multiply(w, v, signed);
-        if signed && self.eu.rep.is_some() {
-            self.line(0x153);
+        self.corx(w, t.c, t.b);
+        let p = t.c as u32 * t.b as u32;
+        t.a = (p >> t.bits) as u16 & t.mask;
+        t.c = p as u16 & t.mask;
+        self.line(0x153);
+        if t.f1 {
             self.pen();
-        } else {
-            self.line(0x153);
+            self.negate_ac(&mut t);
+            self.check_b(&mut t);
         }
+        self.multiply(w, v, signed);
         self.line(0x154);
         if signed {
+            // IMULCOF (1CD-1D1): is the high half just the sign of the low?
             self.pen();
             self.line(0x1cd);
             self.line(0x1ce);
+            let sign = (t.c & t.top != 0) as u16;
             self.line(0x1cf);
-            self.line(0x1d0);
-            if !self.flag(CF) {
-                self.pen();
-                self.line(0x1cc);
-            } else {
-                self.line(0x1d1);
-            }
-            self.pen();
+            let z = t.a.wrapping_add(sign) & t.mask == 0;
+            self.cof_tail(z);
             self.line(0x155);
             self.pen();
         } else {
             self.line(0x155);
             self.line(0x156);
+            // MULCOF (1D2-1D3): is the high half zero?
             self.pen();
             self.line(0x1d2);
             self.line(0x1d3);
             self.pen();
-            self.line(0x1d0);
-            if !self.flag(CF) {
-                self.pen();
-                self.line(0x1cc);
-            } else {
-                self.line(0x1d1);
-            }
-            self.pen();
+            self.cof_tail(t.a == 0);
         }
         self.rni(0x157);
     }
 
-    /// PREIMUL (1C0-1C3, 1BB-1BF): make both operands positive. Returns the
-    /// multiplier the loop sees.
-    fn preimul(&mut self, w: Width, a: u16, b: u16) -> u16 {
-        let sign = w.sign() as u16;
-        let mask = w.mask() as u16;
-        self.line(0x1c0);
-        self.line(0x1c1);
-        let mr = if a & sign != 0 {
-            self.line(0x1c2);
-            self.line(0x1c3);
+    /// 1D0-1D1 and 1CC: clear or set CF and OF, then return.
+    fn cof_tail(&mut self, z: bool) {
+        self.line(0x1d0);
+        if z {
             self.pen();
-            a.wrapping_neg() & mask
+            self.line(0x1cc);
         } else {
-            self.pen();
-            a & mask
-        };
-        self.line(0x1bb);
-        self.line(0x1bc);
-        self.line(0x1bd);
-        if b & sign != 0 {
-            self.line(0x1be);
-        } else {
-            self.pen();
-            self.line(0x1bf);
+            self.line(0x1d1);
         }
         self.pen();
-        mr
     }
 
+    /// PREIMUL (1C0-1C3): make the multiplicand positive, flipping F1,
+    /// then the multiplier through 1BB-1BF.
+    fn preimul(&mut self, t: &mut Temps) {
+        self.line(0x1c0);
+        self.line(0x1c1);
+        if t.cy {
+            self.line(0x1c2);
+            t.c = t.c.wrapping_neg() & t.mask;
+            t.f1 = !t.f1;
+            self.line(0x1c3);
+        }
+        self.pen();
+        self.check_b(t);
+    }
+
+    /// DIV and IDIV (160-167), with PREIDIV, CORD and POSTIDIV. The
+    /// temporaries decide the path and so the timing; the registers get the
+    /// result from `divide`.
     fn div_lines(&mut self, w: Width, v: u16, signed: bool) {
         let (hi, lo) = match w {
             Width::Byte => (self.regs.ax >> 8, self.regs.ax & 0xFF),
             Width::Word => (self.regs.dx, self.regs.ax),
         };
+        let mut t = Temps::new(w, self.eu.rep.is_some());
         self.line(0x160);
+        t.a = hi;
         self.line(0x161);
+        t.c = lo;
         self.line(0x162);
+        t.b = v & t.mask;
+        t.cy = t.a & t.top != 0;
         if signed {
             self.pen();
-            for mc in 0x1b4..0x1c0 {
-                self.line(mc);
-            }
+            self.preidiv(&mut t);
         }
         self.line(0x163);
         self.pen();
-        let d = v & w.mask() as u16;
-        let ok = if signed {
-            self.divide(w, v, true)
-        } else {
-            self.cord(w, hi, lo, d) && self.divide(w, v, false)
-        };
-        if !ok {
-            self.interrupt(0);
+        if !self.cord(&mut t) {
+            self.divide_error();
             return;
         }
         self.line(0x164);
+        // 165: COM1 tmpc. Its carry out is the operand's top bit, which
+        // POSTIDIV reads as "the quotient fits in a signed result".
         self.line(0x165);
+        t.cy = t.c & t.top != 0;
+        if signed {
+            t.b = hi;
+            self.pen();
+            if !self.postidiv(&mut t) {
+                // From POSTIDIV the traces show one clock more than from
+                // CORD.
+                self.pen();
+                self.divide_error();
+                return;
+            }
+        }
+        if !self.divide(w, v, signed) {
+            // The temporaries and `divide` disagree; trust `divide`.
+            self.interrupt(0);
+            return;
+        }
         self.line_nx(0x166);
         self.rni(0x167);
+    }
+
+    /// PREIDIV (1B4-1BF): make the dividend and divisor positive, flipping
+    /// F1 for each one that was negative.
+    fn preidiv(&mut self, t: &mut Temps) {
+        self.line(0x1b4);
+        self.line(0x1b5);
+        if !t.cy {
+            self.pen();
+        } else {
+            self.negate_ac(t);
+        }
+        self.check_b(t);
+    }
+
+    /// NEGATE (1B6-1BA): negate `t.a:t.c`, flipping F1.
+    fn negate_ac(&mut self, t: &mut Temps) {
+        self.line(0x1b6);
+        self.line(0x1b7);
+        t.cy = t.c != 0;
+        t.c = t.c.wrapping_neg() & t.mask;
+        self.line(0x1b8);
+        if t.cy {
+            self.pen();
+            t.a = !t.a & t.mask;
+        } else {
+            self.line(0x1b9);
+            t.a = t.a.wrapping_neg() & t.mask;
+        }
+        self.line(0x1ba);
+        t.f1 = !t.f1;
+    }
+
+    /// 1BB-1BF: make `t.b` positive, flipping F1 if it was negative, then
+    /// return.
+    fn check_b(&mut self, t: &mut Temps) {
+        self.line(0x1bb);
+        self.line(0x1bc);
+        t.cy = t.b & t.top != 0;
+        self.line(0x1bd);
+        if t.cy {
+            self.line(0x1be);
+            t.b = t.b.wrapping_neg() & t.mask;
+            t.f1 = !t.f1;
+        } else {
+            self.pen();
+            self.line(0x1bf);
+        }
+        self.pen();
+    }
+
+    /// POSTIDIV (1C4-1CC): overflow check and signs of the results.
+    fn postidiv(&mut self, t: &mut Temps) -> bool {
+        self.line(0x1c4);
+        if !t.cy {
+            return false;
+        }
+        self.line(0x1c5);
+        self.line(0x1c6);
+        t.cy = t.b & t.top != 0;
+        self.line(0x1c7);
+        if t.cy {
+            self.line(0x1c8);
+        } else {
+            self.pen();
+        }
+        self.line(0x1c9);
+        self.line(0x1ca);
+        if t.f1 {
+            self.pen();
+        } else {
+            self.line(0x1cb);
+        }
+        self.line(0x1cc);
+        self.pen();
+        true
     }
 
     // ---------------------------------------------------------------------
@@ -1463,5 +1605,40 @@ impl<B: Bus> Cpu<B> {
             false,
         );
         self.regs.ax = r;
+    }
+}
+
+/// The microcode temporaries that multiply and divide work in.
+pub(super) struct Temps {
+    pub a: u16,
+    pub b: u16,
+    pub c: u16,
+    pub cy: bool,
+    pub f1: bool,
+    pub mask: u16,
+    pub top: u16,
+    pub bits: u32,
+}
+
+impl Temps {
+    fn new(w: Width, f1: bool) -> Self {
+        Temps {
+            a: 0,
+            b: 0,
+            c: 0,
+            cy: false,
+            f1,
+            mask: w.mask() as u16,
+            top: w.sign() as u16,
+            bits: w.bits(),
+        }
+    }
+
+    /// LRCY: rotate left through CY.
+    fn lrcy(&mut self, v: u16) -> u16 {
+        let out = v & self.top != 0;
+        let r = ((v << 1) | self.cy as u16) & self.mask;
+        self.cy = out;
+        r
     }
 }
