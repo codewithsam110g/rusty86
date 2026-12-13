@@ -29,8 +29,11 @@ It is heading for two things:
   timer, DMA controller, keyboard and switches, CGA card and floppy
   controller with disk images. With the open-source GLaBIOS it passes every
   power-on self test and boots from a floppy image.
-- **Not yet:** the PC's screen in a window, a DOS boot checked end to end,
-  graphics modes, sound, and the fuller teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
+- **The PC in a window.** `rusty86-pc` shows the CGA text screen with its
+  colours, blinking and cursor, takes keys as the XT keyboard sends them, and
+  runs in real time or at a multiple of it.
+- **Not yet:** a DOS boot checked end to end, graphics modes, sound, and the
+  fuller teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
   plan.
 
 ## Building
@@ -74,6 +77,11 @@ scripts/fetch-glabios.sh
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 10
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 
+# The PC in a window. Keys go to the PC; the buttons set the speed, pause
+# and power cycle it. --writable saves what the PC writes back to the image.
+target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
+target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img --writable --speed 2
+
 # Disassemble.
 target/release/rusty86 disasm program.com
 
@@ -101,7 +109,7 @@ downloads a pinned release of [GLaBIOS](https://github.com/640-KB/GLaBIOS)
 | `crates/teach` (`rusty86-teach`) | Teaching mode: stepping and rewinding by clock, bus cycle, microcode line or instruction |
 | `crates/machine` (`rusty86-machine`) | The PC: memory map, I/O map and the chips on the board |
 | `crates/cli` (`rusty86-cli`) | The `rusty86` command |
-| `crates/gui` (`rusty86-gui`) | The teaching window, drawn with gpui |
+| `crates/gui` (`rusty86-gui`) | The PC window and the teaching window, drawn with gpui |
 
 [docs/design.md](docs/design.md) explains how the core works.
 

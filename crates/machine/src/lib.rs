@@ -253,6 +253,7 @@ impl Bus for Board {
 #[derive(Clone)]
 pub struct Pc {
     pub cpu: Cpu<Board>,
+    config: Config,
 }
 
 impl Pc {
@@ -260,7 +261,19 @@ impl Pc {
     pub fn new(config: &Config) -> Result<Self, ConfigError> {
         Ok(Pc {
             cpu: Cpu::new(Board::new(config)?),
+            config: config.clone(),
         })
+    }
+
+    /// Turn the power off and on again. The disks stay in their drives.
+    pub fn power_cycle(&mut self) {
+        let mut board = Board::new(&self.config).expect("the configuration was checked");
+        for n in 0..4 {
+            if let Some(disk) = self.cpu.bus.fdc.take_disk(n) {
+                board.fdc.put_disk(n, disk);
+            }
+        }
+        self.cpu = Cpu::new(board);
     }
 
     pub fn board(&self) -> &Board {
@@ -293,6 +306,11 @@ impl Pc {
         write_protected: bool,
     ) -> Result<(), fdc::DiskError> {
         self.cpu.bus.fdc.insert(n, image, write_protected)
+    }
+
+    /// Sectors written to the disk in floppy drive `n` since it went in.
+    pub fn floppy_writes(&self, n: usize) -> u64 {
+        self.cpu.bus.fdc.writes(n)
     }
 
     /// The disk in floppy drive `n`, and whether it has been written.

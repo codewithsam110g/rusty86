@@ -188,3 +188,17 @@ playing.
 | `crates/core/tests/interrupts.rs` | Wait states, INTR, NMI, the trap, HLT, WAIT and interrupted REP strings. |
 | `crates/dos/tests/programs.rs` | The NASM programs in `tests/programs`, run to the end, with their output and exit codes. |
 | Unit tests | The disassembler, the DOS services and the command line. |
+
+## The PC window (`crates/gui`, `rusty86-pc`)
+
+The window runs the PC every few milliseconds for the emulated time that
+has passed, times the speed multiplier (capped at a tenth of a second a
+tick, so a stall does not snowball), and redraws about 60 times a second.
+At the unlimited speed it runs for most of each tick and redraws less often.
+`screen.rs` turns the CGA's text screen into runs of characters that share
+colours, with attribute bit 7 blinking the character or brightening the
+background as the mode register says, and the cursor blinking at the 6845's
+rate; both blink phases come from the emulated frame count. `keys.rs` maps
+keys to scan code set 1, and shift, control and alt, which the window
+reports as a set, to their own make and break codes. A writable disk is
+saved back to its file about once a second after the PC writes to it.

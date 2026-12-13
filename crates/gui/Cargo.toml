@@ -1,6 +1,6 @@
 [package]
 name = "rusty86-gui"
-description = "A window for rusty86's teaching mode: step through the 8086 by clock, bus cycle, microcode line or instruction"
+description = "Windows for rusty86: the emulated PC, and the teaching mode that steps through the 8086 by clock, bus cycle, microcode line or instruction"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,22 @@ repository.workspace = true
 # gpui 0.3 uses library calls that became stable in Rust 1.100.
 rust-version = "1.100"
 
+[lib]
+name = "rusty86_gui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rusty86-gui"
 path = "src/main.rs"
+
+[[bin]]
+name = "rusty86-pc"
+path = "src/pc.rs"
 
 [dependencies]
 rusty86-core = { path = "../core" }
 rusty86-dos = { path = "../dos" }
 rusty86-teach = { path = "../teach" }
+rusty86-machine = { path = "../machine" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }

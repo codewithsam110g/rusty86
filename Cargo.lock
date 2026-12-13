@@ -4247,6 +4247,7 @@ dependencies = [
  "gpui_platform",
  "rusty86-core",
  "rusty86-dos",
+ "rusty86-machine",
  "rusty86-teach",
 ]
 

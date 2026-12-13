@@ -15,6 +15,34 @@ const ACTIVE_DOTS: u64 = 640;
 const ACTIVE_LINES: u64 = 200;
 /// Vertical sync starts after this many lines and lasts 16.
 const VSYNC_LINE: u64 = 224;
+/// CPU clocks in one frame (about 59.92 a second).
+pub const FRAME_CLOCKS: u64 = DOTS_PER_LINE * LINES / DOTS_PER_CLOCK;
+
+/// The 16 colours of the CGA's RGBI output, as 0xRRGGBB. Colour 6 is brown:
+/// the IBM monitor halves its green.
+pub const PALETTE: [u32; 16] = [
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA, 0x555555,
+    0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+];
+
+/// A text mode screen as the card would show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextScreen {
+    pub columns: usize,
+    pub rows: usize,
+    /// Character and attribute of each cell, row by row.
+    pub cells: Vec<(u8, u8)>,
+    /// Row and column of the cursor, if it is on the screen and not turned
+    /// off.
+    pub cursor: Option<(usize, usize)>,
+    /// First and last scan line of the cursor, 0 to 7.
+    pub cursor_lines: (u8, u8),
+    /// Attribute bit 7 blinks the character (rather than brightening the
+    /// background).
+    pub blink: bool,
+    /// The mode register's video enable: when clear the screen is blank.
+    pub enabled: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct Cga {
@@ -85,11 +113,51 @@ impl Cga {
         s
     }
 
+    /// A graphics mode (320x200 or 640x200) rather than text.
+    pub fn graphics(&self) -> bool {
+        self.mode & 0x02 != 0
+    }
+
+    fn columns(&self) -> usize {
+        if self.mode & 0x01 != 0 { 80 } else { 40 }
+    }
+
+    fn start(&self) -> usize {
+        (self.crtc[12] as usize) << 8 | self.crtc[13] as usize
+    }
+
+    /// The text screen with its attributes and cursor.
+    pub fn text_screen(&self) -> TextScreen {
+        let columns = self.columns();
+        let rows = 25;
+        let start = self.start();
+        let cells = (0..rows * columns)
+            .map(|i| {
+                let at = (start + i) * 2;
+                (self.memory[at % MEMORY], self.memory[(at + 1) % MEMORY])
+            })
+            .collect();
+        // Register 10's bits 5 and 6 at 01 turn the cursor off.
+        let shown = self.crtc[10] & 0x60 != 0x20;
+        let at =
+            ((self.crtc[14] as usize) << 8 | self.crtc[15] as usize).wrapping_sub(start) & 0x3FFF;
+        let cursor = (shown && at < rows * columns).then(|| (at / columns, at % columns));
+        TextScreen {
+            columns,
+            rows,
+            cells,
+            cursor,
+            cursor_lines: (self.crtc[10] & 0x1F, self.crtc[11] & 0x1F),
+            blink: self.mode & 0x20 != 0,
+            enabled: self.mode & 0x08 != 0,
+        }
+    }
+
     /// The text screen as lines of characters, using the start address and
     /// width the BIOS set: 80 or 40 columns by 25 rows.
     pub fn text(&self) -> Vec<String> {
-        let cols = if self.mode & 0x01 != 0 { 80 } else { 40 };
-        let start = ((self.crtc[12] as usize) << 8 | self.crtc[13] as usize) * 2;
+        let cols = self.columns();
+        let start = self.start() * 2;
         (0..25)
             .map(|row| {
                 (0..cols)
@@ -145,5 +213,26 @@ mod tests {
         assert_eq!(t[1], "╔");
         assert_eq!(cp437(0xFF), '\u{a0}');
         assert_eq!(cp437(0xB0), '░');
+    }
+
+    #[test]
+    fn the_text_screen_has_attributes_and_the_cursor() {
+        let mut c = Cga::new();
+        c.mode = 0x29; // 80 columns, video on, blink
+        c.crtc[13] = 80; // start at row 1
+        c.memory[160] = b'A';
+        c.memory[161] = 0x1E;
+        c.crtc[14] = 0;
+        c.crtc[15] = 80 + 81; // row 1, column 1
+        c.crtc[10] = 6;
+        c.crtc[11] = 7;
+        let t = c.text_screen();
+        assert_eq!((t.columns, t.rows), (80, 25));
+        assert_eq!(t.cells[0], (b'A', 0x1E));
+        assert_eq!(t.cursor, Some((1, 1)));
+        assert_eq!(t.cursor_lines, (6, 7));
+        assert!(t.blink && t.enabled);
+        c.crtc[10] = 0x20;
+        assert_eq!(c.text_screen().cursor, None);
     }
 }

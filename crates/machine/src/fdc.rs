@@ -92,12 +92,14 @@ impl std::fmt::Display for DiskError {
 impl std::error::Error for DiskError {}
 
 #[derive(Debug, Clone)]
-struct Disk {
+pub(crate) struct Disk {
     data: Vec<u8>,
     geometry: Geometry,
     write_protected: bool,
     /// Written since it was inserted.
     changed: bool,
+    /// Sectors written since it was inserted.
+    writes: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -234,13 +236,34 @@ impl Fdc {
             geometry,
             write_protected,
             changed: false,
+            writes: 0,
         });
         Ok(())
+    }
+
+    /// Move a disk between controllers (across a power cycle) as it is.
+    pub(crate) fn take_disk(&mut self, n: usize) -> Option<Disk> {
+        self.drives.get_mut(n)?.disk.take()
+    }
+
+    pub(crate) fn put_disk(&mut self, n: usize, disk: Disk) {
+        if let Some(d) = self.drives.get_mut(n) {
+            d.disk = Some(disk);
+        }
     }
 
     /// Take the disk out of drive `n`, returning its contents.
     pub fn eject(&mut self, n: usize) -> Option<Vec<u8>> {
         self.drives.get_mut(n)?.disk.take().map(|d| d.data)
+    }
+
+    /// Sectors written to the disk in drive `n` since it went in, to tell
+    /// when to save it.
+    pub fn writes(&self, n: usize) -> u64 {
+        self.drives
+            .get(n)
+            .and_then(|d| d.disk.as_ref())
+            .map_or(0, |d| d.writes)
     }
 
     /// The contents of the disk in drive `n`, and whether it has been
@@ -809,6 +832,7 @@ impl Fdc {
                 let at = g.offset(cylinder, t.head, t.r);
                 disk.data[at..at + SECTOR].copy_from_slice(&t.buffer);
                 disk.changed = true;
+                disk.writes += 1;
             }
             Op::Format => {
                 let (c, h, r, n) = (t.buffer[0], t.buffer[1], t.buffer[2], t.buffer[3]);
@@ -821,6 +845,7 @@ impl Fdc {
                     let at = g.offset(cylinder, t.head, r);
                     disk.data[at..at + SECTOR].fill(t.filler);
                     disk.changed = true;
+                    disk.writes += 1;
                 }
                 t.c = c;
                 t.h = h;
