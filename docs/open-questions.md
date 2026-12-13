@@ -23,7 +23,7 @@ and its games and (2) a teaching mode that steps through the pipeline and intern
 - **Q20 CLI:** adds `pc` (boot a machine) and a GUI for the system and teaching modes.
 - **Q22 DOS shim:** kept only for program tests; real DOS is booted from disk images.
 - **Q24 Conformance:** SingleStepTests **8086** v1, final state and per-cycle traces, all opcodes it covers.
-- **Q29 Workflow:** one PR per milestone instead of one big PR.
+- **Q29 Workflow (decided by you, 2026-12-13):** all milestones go in **one single PR** from `feat/working-point` to `main`, ending with both the full DOS system and the teaching mode. One commit series per milestone so it reviews in order.
 - **Q31 Docs:** README, design doc, decisions log and a short brief per milestone.
 
 ### New questions

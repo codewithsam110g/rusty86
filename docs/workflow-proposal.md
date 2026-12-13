@@ -78,7 +78,7 @@ Each milestone has to pass its rung before the next starts.
 
 ## Milestones
 
-Each is one PR to `main` (or stacked), reviewed and merged by you.
+All milestones land in **one PR** from `feat/working-point` to `main` (your decision, 2026-12-13), ending with both apps. Each milestone is a run of commits with its gate results recorded, so the PR reviews in order.
 
 - **M0 Groundwork.** Workspace + library split, fix the 6 known decoder bugs, clean-ups (typos, the two `Registers` types,
   clippy-clean names), `Result` errors instead of panics, CI (fmt, clippy `-D warnings`, tests), README, `docs/design.md`,
@@ -107,4 +107,4 @@ Each is one PR to `main` (or stacked), reviewed and merged by you.
 3. **Build** on a milestone branch in small conventional commits.
 4. **Gate:** fmt, clippy, all test rungs so far, conformance numbers and the benchmark recorded in the PR.
 5. **Skeptical self-audit** of the diff against the brief and references; findings fixed or logged.
-6. **Decisions log** and open questions updated; PR opened with results; you review and merge.
+6. **Decisions log** and open questions updated; gate results added to the single PR's description; you review and merge once at the end.
