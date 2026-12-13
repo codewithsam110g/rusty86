@@ -58,6 +58,10 @@ pub struct Clock {
     pub queue_byte: u8,
     pub queue: [u8; 6],
     pub queue_len: u8,
+    /// ROM address of the microcode line the EU ran on this clock, or of
+    /// the last line it ran if it is between lines. Instructions without
+    /// microcode show 0.
+    pub mc: u16,
 }
 
 /// Why `step` returned.
@@ -69,7 +73,8 @@ pub enum StepResult {
     Halted,
 }
 
-/// The CPU.
+/// The CPU. Cloning it, with its bus, takes a snapshot to come back to.
+#[derive(Clone)]
 pub struct Cpu<B: Bus> {
     pub bus: B,
     regs: Registers,
@@ -238,6 +243,7 @@ impl<B: Bus> Cpu<B> {
             queue_byte: self.shown_byte,
             queue: q,
             queue_len: bytes.len() as u8,
+            mc: self.eu.mc,
         }
     }
 }

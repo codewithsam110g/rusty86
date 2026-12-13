@@ -100,6 +100,7 @@ impl<B: Bus> Cpu<B> {
             op = self.fetch_first();
         }
         self.eu.opcode = op;
+        self.eu.mc = 0;
         // The decode clock. The loader takes a mod-reg-r/m byte on it.
         if has_modrm(op) {
             self.eu.modrm = self.q_take(QueueOp::Subsequent);

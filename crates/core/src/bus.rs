@@ -50,6 +50,7 @@ pub trait Bus {
 }
 
 /// 1 MiB of RAM and nothing else: for tests and bare programs.
+#[derive(Clone)]
 pub struct FlatMemory {
     pub mem: Vec<u8>,
 }
