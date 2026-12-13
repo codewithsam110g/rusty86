@@ -34,7 +34,10 @@ jobs:
           key: sst-${{ hashFiles('scripts/fetch-singlesteptests.sh') }}
       - name: Fetch SingleStepTests
         run: scripts/fetch-singlesteptests.sh
+      - name: NASM
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
       - name: Test
         env:
           RUSTY86_SST_REQUIRED: "1"
+          RUSTY86_NASM_REQUIRED: "1"
         run: cargo test --workspace --release
