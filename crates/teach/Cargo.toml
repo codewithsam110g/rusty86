@@ -1,0 +1,11 @@
+[package]
+name = "rusty86-teach"
+description = "Teaching mode for rusty86: step through the 8086 by clock, bus cycle, microcode line or instruction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusty86-core = { path = "../core" }
+rusty86-dos = { path = "../dos" }

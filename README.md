@@ -39,6 +39,10 @@ target/release/rusty86 run --speed 0 program.com   # as fast as possible
 # Step through it: s [n], c, r, u [n], q.
 target/release/rusty86 debug program.com
 
+# Walk through it a clock, bus cycle, microcode line or instruction at a
+# time, forwards and back.
+target/release/rusty86 teach program.com
+
 # Disassemble.
 target/release/rusty86 disasm program.com
 ```
@@ -53,6 +57,7 @@ on the emulated PC.
 |---|---|
 | `crates/core` (`rusty86-core`) | The CPU, the `Bus` trait it talks through, and the disassembler |
 | `crates/dos` (`rusty86-dos`) | The .COM loader and DOS services |
+| `crates/teach` (`rusty86-teach`) | Teaching mode: stepping and rewinding by clock, bus cycle, microcode line or instruction |
 | `crates/cli` (`rusty86-cli`) | The `rusty86` command |
 
 [docs/design.md](docs/design.md) explains how the core works.

@@ -2,9 +2,10 @@
 
 mod debug;
 mod pace;
+mod teach;
 
 use rusty86_core::disassemble;
-use rusty86_dos::{Console, Dos, Event};
+use rusty86_dos::{BufferConsole, Console, Dos, Event};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -19,6 +20,10 @@ Usage:
       clock (default 4.772727).
   rusty86 debug PROGRAM.COM [ARGS...]
       Step through a .COM program.
+  rusty86 teach PROGRAM.COM [ARGS...]
+      Walk through a .COM program one clock, bus cycle, microcode line or
+      instruction at a time, forwards and back. Program input is empty and
+      output is kept to show on request.
   rusty86 disasm [--org N] FILE
       Disassemble FILE in NASM syntax. N is decimal, 0x.. or ..h; it
       defaults to 100h for .COM files and 0 otherwise.
@@ -92,7 +97,7 @@ impl Console for StdConsole {
     }
 }
 
-fn load(rest: &[String]) -> Result<Dos<StdConsole>, String> {
+fn load_with<C: Console>(rest: &[String], console: C) -> Result<Dos<C>, String> {
     let (program, args) = rest.split_first().ok_or("no program given")?;
     let bytes = std::fs::read(program).map_err(|e| format!("{program}: {e}"))?;
     let tail = if args.is_empty() {
@@ -100,7 +105,16 @@ fn load(rest: &[String]) -> Result<Dos<StdConsole>, String> {
     } else {
         format!(" {}", args.join(" "))
     };
-    Dos::load_com(&bytes, tail.as_bytes(), StdConsole).map_err(|e| e.to_string())
+    Dos::load_com(&bytes, tail.as_bytes(), console).map_err(|e| e.to_string())
+}
+
+fn load(rest: &[String]) -> Result<Dos<StdConsole>, String> {
+    load_with(rest, StdConsole)
+}
+
+/// Load with input and output kept in memory, so the session can rewind.
+fn load_buffered(rest: &[String]) -> Result<Dos<BufferConsole>, String> {
+    load_with(rest, BufferConsole::default())
 }
 
 /// How a program ended, in words, for anything but a normal exit.
@@ -198,6 +212,9 @@ fn main() -> ExitCode {
         Some("run") => run(&args[1..]),
         Some("debug") => load(&args[1..])
             .and_then(debug::repl)
+            .map(|()| ExitCode::SUCCESS),
+        Some("teach") => load_buffered(&args[1..])
+            .and_then(teach::repl)
             .map(|()| ExitCode::SUCCESS),
         Some("disasm") => disasm(&args[1..]),
         Some("--version" | "-V") => {

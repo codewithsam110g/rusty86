@@ -50,6 +50,7 @@ version = "0.1.0"
 dependencies = [
  "rusty86-core",
  "rusty86-dos",
+ "rusty86-teach",
 ]
 
 [[package]]
@@ -64,6 +65,14 @@ name = "rusty86-dos"
 version = "0.1.0"
 dependencies = [
  "rusty86-core",
+]
+
+[[package]]
+name = "rusty86-teach"
+version = "0.1.0"
+dependencies = [
+ "rusty86-core",
+ "rusty86-dos",
 ]
 
 [[package]]

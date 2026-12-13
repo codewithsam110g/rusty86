@@ -36,7 +36,7 @@ pub trait Console {
 }
 
 /// A console in memory: input from a buffer, output collected.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct BufferConsole {
     pub input: std::collections::VecDeque<u8>,
     pub output: Vec<u8>,
@@ -86,6 +86,7 @@ impl std::fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// A CPU with one program loaded and the services behind it.
+#[derive(Clone)]
 pub struct Dos<C: Console> {
     pub cpu: Cpu<FlatMemory>,
     pub console: C,
@@ -173,6 +174,11 @@ impl<C: Console> Dos<C> {
             }
             _ => Event::Ran,
         }
+    }
+
+    /// How the program ended, once it has.
+    pub fn ended(&self) -> Option<Event> {
+        self.exit
     }
 
     /// Run until the program ends or `limit` instructions have run.
