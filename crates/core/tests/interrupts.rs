@@ -24,6 +24,8 @@ struct Rig {
     test_high_until: u64,
     /// Wait states for every bus cycle.
     waits: u32,
+    /// READY is low on clocks in this range (counted like `clock`, from 1).
+    not_ready: std::ops::Range<u64>,
     inta_cycles: u32,
 }
 
@@ -39,6 +41,9 @@ impl Bus for Rig {
     }
     fn wait_states(&mut self, _addr: u32, _io: bool) -> u32 {
         self.waits
+    }
+    fn ready(&mut self) -> bool {
+        !self.not_ready.contains(&(self.clock + 1))
     }
     fn intr(&self) -> bool {
         self.intr
@@ -109,6 +114,34 @@ fn word(cpu: &Cpu<Rig>, addr: u32) -> u16 {
 
 const IF: u16 = 0x0200;
 const TF: u16 = 0x0100;
+
+#[test]
+fn ready_low_holds_the_bus_cycle_in_tw() {
+    // A run of NOPs: only code fetches on the bus.
+    let mut cpu = rig(&[0x90; 32], 8, 0);
+    cpu.bus.not_ready = 20..26;
+    cpu.record_clocks(true);
+    for _ in 0..20 {
+        cpu.step();
+    }
+    let clocks = cpu.take_clocks();
+    // Clock n in the record is the (n + 1)th the bus saw.
+    let state = |clock: u64| clocks[clock as usize - 1].t;
+    // The cycle that is in T3 or Tw while READY is low stays in Tw until
+    // the clock after READY comes back, then finishes with T4.
+    let t3 = (14..26).find(|&c| state(c) == TState::T3 && state(c + 1) == TState::Tw);
+    let t3 = t3.expect("a cycle waits");
+    let mut c = t3 + 1;
+    while state(c) == TState::Tw {
+        assert!(c <= 26, "Tw at clock {c}");
+        c += 1;
+    }
+    assert_eq!(state(c), TState::T4);
+    assert_eq!(c, 27, "READY high on clock 26 ends the waits");
+    // No other cycle waits.
+    let tw = clocks.iter().filter(|k| k.t == TState::Tw).count() as u64;
+    assert_eq!(tw, 26 - t3);
+}
 
 #[test]
 fn wait_states_stretch_every_bus_cycle() {

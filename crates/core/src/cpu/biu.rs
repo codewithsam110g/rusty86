@@ -220,6 +220,8 @@ impl<B: Bus> Cpu<B> {
                 if self.biu.waits > 0 {
                     self.biu.waits -= 1;
                     TState::Tw
+                } else if !self.bus.ready() {
+                    TState::Tw
                 } else {
                     self.biu_transfer();
                     TState::T4

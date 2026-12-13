@@ -1,5 +1,7 @@
 //! What the CPU is plugged into: memory, I/O ports and the interrupt lines.
 
+use crate::cpu::TState;
+
 /// The system around the CPU.
 ///
 /// The CPU calls the read and write methods at the clock where data moves on
@@ -24,6 +26,19 @@ pub trait Bus {
     fn wait_states(&mut self, _addr: u32, _io: bool) -> u32 {
         0
     }
+
+    /// Level of the READY line on this clock. The CPU samples it in T3 and
+    /// in each Tw, after any wait states from [`Bus::wait_states`] have run
+    /// out; while it is low the cycle stays in Tw. A PC drops it while DMA
+    /// owns the bus.
+    fn ready(&mut self) -> bool {
+        true
+    }
+
+    /// The BIU's T-state on this clock and on the next, told once a clock
+    /// just before [`Bus::clock`]. A board uses it to see when the CPU's
+    /// status lines are passive, so DMA may take the bus.
+    fn cpu_bus(&mut self, _now: TState, _next: TState) {}
 
     /// Level of the INTR pin.
     fn intr(&self) -> bool {

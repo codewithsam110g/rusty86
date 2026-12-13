@@ -208,7 +208,9 @@ impl<B: Bus> Cpu<B> {
         self.shown_op = self.queue_op;
         self.shown_byte = self.queue_byte;
         self.queue_op = QueueOp::Idle;
+        let now = self.biu.t;
         self.biu_clock();
+        self.bus.cpu_bus(now, self.biu.t);
         self.bus.clock();
         self.clocks += 1;
     }
