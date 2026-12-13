@@ -28,7 +28,7 @@ Runs an XT-class PC with an 8086 in a window.
   --speed N        times real time (default 1); 0 runs as fast as it can
 
 Keys go to the PC. The buttons along the top change the speed, pause and
-power cycle it.";
+power cycle it, and save the whole PC's state and go back to it.";
 
 /// Wall time between runs of the PC.
 const TICK: Duration = Duration::from_millis(4);
@@ -81,6 +81,9 @@ struct PcWindow {
     /// The last graphics screen drawn and its image, kept while the screen
     /// does not change.
     picture: Option<(GraphicsScreen, Arc<RenderImage>)>,
+    /// The PC as it was when Save state was pressed: everything in it,
+    /// the disks included.
+    state: Option<Pc>,
     _ticker: Task<()>,
 }
 
@@ -117,6 +120,7 @@ impl PcWindow {
             last_redraw: now,
             message: None,
             picture: None,
+            state: None,
             _ticker: ticker,
         }
     }
@@ -253,6 +257,28 @@ impl PcWindow {
             w.save();
             w.pc.power_cycle();
             w.modifiers = (false, false, false);
+            cx.notify();
+        }))
+        .child(self.button("save-state", "Save state", false, cx, |w, cx| {
+            w.state = Some(w.pc.clone());
+            let at = w.pc.board().clocks as f64 / CPU_HZ;
+            w.message = Some(format!("State saved at {at:.1} s"));
+            cx.notify();
+        }))
+        .child(self.button("load-state", "Load state", false, cx, |w, cx| {
+            let Some(state) = &w.state else {
+                w.message = Some("No state saved yet".to_string());
+                cx.notify();
+                return;
+            };
+            w.pc = state.clone();
+            // Keys held now were not held then.
+            w.modifiers = (false, false, false);
+            w.window_start = (Instant::now(), w.pc.board().clocks);
+            // A writable disk goes back too, and is saved as it now is.
+            w.save();
+            let at = w.pc.board().clocks as f64 / CPU_HZ;
+            w.message = Some(format!("State loaded from {at:.1} s"));
             cx.notify();
         }))
     }
@@ -458,7 +484,7 @@ fn main() -> ExitCode {
     };
 
     application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(800.0), px(560.0)), cx);
+        let bounds = Bounds::centered(None, size(px(920.0), px(560.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
