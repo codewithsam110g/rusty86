@@ -26,9 +26,11 @@ Usage:
       instruction at a time, forwards and back. Program input is empty and
       output is kept to show on request.
   rusty86 pc --bios FILE [--floppy IMAGE] [--seconds S] [--ram KB] [--floppies N]
+             [--wav OUT]
       Power on an XT-class PC with an 8086 and the given BIOS ROM, with a
       write-protected disk image in drive A:, run it for S seconds of
-      emulated time (default 5) and print its screen.
+      emulated time (default 5) and print its screen. With --wav, the
+      speaker's sound goes to OUT as a WAV file.
   rusty86 disasm [--org N] FILE
       Disassemble FILE in NASM syntax. N is decimal, 0x.. or ..h; it
       defaults to 100h for .COM files and 0 otherwise.

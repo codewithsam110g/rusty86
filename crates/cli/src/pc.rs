@@ -1,13 +1,20 @@
 //! `rusty86 pc`: power on the XT-class PC and show its screen.
 
 use crate::{Options, parse_float, split_options};
-use rusty86_machine::{CPU_HZ, Config, Pc};
+use rusty86_machine::{CPU_HZ, Config, Pc, speaker};
 use std::process::ExitCode;
 
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let (opts, rest) = split_options(
         args,
-        &["--bios", "--seconds", "--ram", "--floppies", "--floppy"],
+        &[
+            "--bios",
+            "--seconds",
+            "--ram",
+            "--floppies",
+            "--floppy",
+            "--wav",
+        ],
     )?;
     if !rest.is_empty() {
         return Err(format!("unexpected argument {}", rest[0]));
@@ -40,7 +47,19 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
         pc.insert_floppy(0, image, true)
             .map_err(|e| format!("{path}: {e}"))?;
     }
-    pc.run_for((seconds * CPU_HZ) as u64);
+    let total = (seconds * CPU_HZ) as u64;
+    if let Some(path) = get("--wav", &opts) {
+        // The speaker keeps at most a second, so collect it as the PC runs.
+        let mut sound = Vec::new();
+        let end = pc.board().clocks + total;
+        while pc.board().clocks < end {
+            pc.run_for((CPU_HZ as u64 / 10).min(end - pc.board().clocks));
+            sound.extend(pc.take_sound());
+        }
+        std::fs::write(&path, speaker::wav(&sound)).map_err(|e| format!("{path}: {e}"))?;
+    } else {
+        pc.run_for(total);
+    }
     for line in pc.screen_text() {
         println!("{line}");
     }
