@@ -1,0 +1,85 @@
+# rusty86
+
+An Intel 8086 emulator in Rust that models the chip clock by clock: the bus
+interface unit, the prefetch queue and the microcode-sequenced execution unit
+run side by side, as they do on the silicon.
+
+It is heading for two things:
+
+- a PC that boots DOS and runs its programs and games, and
+- a teaching mode that steps through the CPU's internals one clock, bus cycle,
+  microcode line or instruction at a time.
+
+## Status
+
+- **CPU core.** Matches a real 8086 on every one of the 1,354,935
+  [SingleStepTests](https://github.com/SingleStepTests/8086) cases, in final
+  state and on every clock (bus states, bus status, addresses, queue
+  operations), undefined opcodes and undefined flags included.
+- **Disassembler.** NASM syntax, including the undocumented opcodes.
+- **Command line.** Runs and steps through .COM programs on a small DOS
+  stand-in.
+- **Not yet:** wait states, hardware interrupts and HLT wake-up have no
+  dedicated tests; the PC around the CPU, the window and the teaching views
+  are still to come. See [docs/workflow-proposal.md](docs/workflow-proposal.md)
+  for the plan.
+
+## Using it
+
+```sh
+cargo build --release
+
+# Run a .COM program. It runs at the speed of a 4.77 MHz PC by default.
+target/release/rusty86 run program.com
+target/release/rusty86 run --speed 4 program.com   # four times as fast
+target/release/rusty86 run --speed 0 program.com   # as fast as possible
+
+# Step through it: s [n], c, r, u [n], q.
+target/release/rusty86 debug program.com
+
+# Disassemble.
+target/release/rusty86 disasm program.com
+```
+
+The DOS stand-in answers INT 20h and INT 21h functions 00h, 01h, 02h, 06h,
+09h, 25h, 30h, 35h and 4Ch. It is for small test programs; real DOS will boot
+on the emulated PC.
+
+## Layout
+
+| Crate | What it holds |
+|---|---|
+| `crates/core` (`rusty86-core`) | The CPU, the `Bus` trait it talks through, and the disassembler |
+| `crates/dos` (`rusty86-dos`) | The .COM loader and DOS services |
+| `crates/cli` (`rusty86-cli`) | The `rusty86` command |
+
+[docs/design.md](docs/design.md) explains how the core works.
+
+## Tests
+
+```sh
+scripts/fetch-singlesteptests.sh          # the minimal set, about 6,800 cases
+cargo test --release
+
+scripts/fetch-singlesteptests.sh --full   # all 1,354,935 cases
+cargo test --release -p rusty86-core --test sst -- --ignored
+```
+
+The program tests under `tests/programs` are assembled with
+[NASM](https://nasm.us), so it needs to be installed; without it they are
+skipped.
+
+## Licence
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), or
+- MIT licence ([LICENSE-MIT](LICENSE-MIT)),
+
+at your option. [NOTICE](NOTICE) lists the references the emulator is checked
+against.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+licence, shall be dual licensed as above, without any additional terms or
+conditions.

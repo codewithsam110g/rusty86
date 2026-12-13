@@ -1,0 +1,124 @@
+# How rusty86 works
+
+This describes the code as it is. The plan for what comes next is in
+[workflow-proposal.md](workflow-proposal.md), and the choices behind both are
+in [decisions.md](decisions.md).
+
+## One clock at a time
+
+Everything that takes time on the chip goes through one function,
+`Cpu::tick`, which spends one clock. A tick:
+
+1. lets the instruction loader take the next instruction's first byte from
+   the queue, if the execution unit has asked for it and nothing else uses
+   the queue on this clock;
+2. records the clock (pins, bus state, queue) if a trace is being kept;
+3. moves the bus interface unit on by one clock;
+4. calls `Bus::clock`, so devices outside the CPU keep the same time.
+
+Instruction code never jumps ahead in time. It calls `tick` once for every
+clock it spends, and each of those clocks also runs the bus unit. That is how
+the two halves of the chip overlap without any special cases: an instruction
+that waits for an operand byte simply ticks until the bus unit has fetched
+it.
+
+## The bus interface unit (`cpu/biu.rs`)
+
+The bus unit runs the bus state machine and the 6-byte prefetch queue.
+
+- A bus cycle is T1, T2, T3, optional Tw wait states, and T4. Before T1 the
+  unit spends two clocks on the address, in the hidden states Ken Shirriff
+  calls TS and T0. They can overlap T3 and T4 of the cycle before, so
+  back-to-back cycles start every four clocks.
+- Code is fetched a word at a time and pushed into the queue at T4; after a
+  jump to an odd address the first fetch is a single byte. With 0 to 2 bytes
+  queued a prefetch starts at once, with 3 or 4 it waits two clocks, and with
+  5 or 6 it does not start.
+- A request from the execution unit always wins. It takes over a prefetch
+  whose address phase has started but not reached T1. A word at an odd
+  address is split into two byte cycles.
+- A jump empties the queue and restarts fetching at the new address. A
+  suspend (the SUSP microcode operation) stops prefetching and drops a
+  prefetch still in its address phase.
+
+The exact clocks of all of this were settled against the SingleStepTests
+traces, which record the bus state, the S0 to S2 status, the address and the
+QS0/QS1 queue status pins on every clock of a real 8086.
+
+## The execution unit (`cpu/eu.rs`, `cpu/ops.rs`)
+
+`Cpu::step` runs one instruction. It takes the prefixes, one decode clock
+each, then the opcode's decode clock, on which the loader also takes a
+mod-reg-r/m byte, then the instruction's routine.
+
+Each routine in `ops.rs` follows the routine of the same instruction in the
+8086's microcode ROM, line by line. A line is one clock, and is tagged with
+its ROM address, so a trace can show which line ran on which clock. The
+helpers in `eu.rs` name the kinds of line:
+
+- `line`: a plain line.
+- `line_q`: a line that reads a byte from the queue, waiting until there is
+  one.
+- `line_bus`: a line that starts a bus cycle and holds until its data has
+  moved.
+- `line_nx`: a line marked NX, on which the loader may already take the next
+  instruction's first byte.
+- `rni`: the end of the routine. The instruction is over once the loader has
+  the next first byte.
+- `line_susp` and `line_corr`: the lines that stop prefetching and correct
+  the instruction pointer before a jump.
+- `pen`: the extra clock a taken jump, call or return costs in the
+  microcode sequencer.
+
+Multiply and divide run their microcode loops (CORD for division, the
+shift-and-add loop for multiplication) on the same temporaries the ROM uses,
+because the number of clocks depends on the operand values. The register
+and flag results come from plain arithmetic; the loops decide the timing and
+when a divide overflows.
+
+The microcode ROM is not in this repository. Only its line addresses are
+used.
+
+## Interrupts
+
+After each instruction, `step` takes a single-step trap if TF was set when
+the instruction started, otherwise an NMI or a maskable interrupt if the
+`Bus` reports one. MOV and POP to a segment register, and prefixes, hold
+interrupts off until after the next instruction. An interrupt runs the
+microcode's interrupt routine: two INTA bus cycles for a hardware interrupt,
+then the flags, CS and IP pushed and the vector loaded.
+
+## What the CPU is plugged into (`bus.rs`)
+
+The `Bus` trait is the whole outside world: memory and I/O reads and writes,
+wait states, the INTR, NMI and TEST pins, the vector byte for INTA, and a
+clock callback. Reads and writes happen at the clock where data moves on the
+real bus. `FlatMemory` is 1 MiB of RAM and nothing else, for tests and bare
+programs. The PC will be another implementation of `Bus`.
+
+## The disassembler (`disasm.rs`)
+
+`disassemble(bytes, ip)` decodes one instruction into NASM syntax and its
+length. It covers every opcode the CPU runs, with names for the
+undocumented ones (`salc`, `pop cs`, `setmo`, the aliases of RET and Jcc).
+Every SingleStepTests case checks that the disassembler takes exactly the
+bytes of its instruction, and the text was checked by assembling it back with
+NASM.
+
+## The DOS stand-in (`crates/dos`)
+
+`Dos::load_com` builds a program segment prefix and loads a .COM program
+after it at segment 1000h. The CPU runs everything, INT instructions
+included. Each service vector points at a three-byte stub in high memory
+holding `retf 2`. When the CPU is about to run a stub, `Dos::step` does the
+service in Rust, between two instructions, and the stub then returns with the
+flags the service set. The program's clocks are all counted by the CPU.
+
+## Tests
+
+| Test | What it checks |
+|---|---|
+| `crates/core/tests/sst.rs` | SingleStepTests 8086 v2: final registers and memory, and every clock of the trace. The minimal set runs by default; the full set with `--ignored`. |
+| `crates/core/tests/sequence.rs` | A program of many instructions, so the hand-over from one instruction to the next is tested too. |
+| `crates/dos/tests/programs.rs` | The NASM programs in `tests/programs`, run to the end, with their output and exit codes. |
+| Unit tests | The disassembler, the DOS services and the command line. |
