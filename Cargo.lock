@@ -45,6 +45,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty86-cli"
+version = "0.1.0"
+dependencies = [
+ "rusty86-core",
+ "rusty86-dos",
+]
+
+[[package]]
 name = "rusty86-core"
 version = "0.1.0"
 dependencies = [
