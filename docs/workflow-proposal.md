@@ -15,11 +15,12 @@ The system goal adds a PC around it; the teaching goal adds a way to watch it.
 
 ## Why this is feasible now: the reference material
 
-- **SingleStepTests 8086 v1** (MIT, Daniel Balsom): ~2,000 tests per opcode captured from a real Intel 80C86A
+- **SingleStepTests 8086 v2** (MIT, Daniel Balsom), MOO format: tests per opcode captured from a real Intel 80C86A
   through ArduinoX86. Each test has initial/final registers and memory **and a per-cycle trace**: T-state, bus status,
   address/data bus, ALE, BHE, queue operation and the queue byte read. Undefined flags are recorded as the silicon
   left them, with per-opcode masks in `metadata.json`. Formats: JSON and a binary "MOO" format with a Rust crate.
-  Not covered: wait states, INTR/NMI, the trap flag, HLT/WAIT/POP CS and some reserved ModR/M forms.
+  v2 also has interrupt-during-instruction (`tin_cycle`), interrupted-REP and WAIT tests, and a separate set for
+  undefined ModR/M forms. Not covered: wait states and DMA contention, which come from the PC platform later.
 - **The 8086 microcode**, extracted from die photos and disassembled by Andrew Jenner (reenigne, 2020), explained in
   depth by Ken Shirriff's die-analysis articles (microcode engine, pipeline, prefetch queue, undocumented opcodes,
   instruction length). Browsable at nand2mario's 8086 Microcode Browser.

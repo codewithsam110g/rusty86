@@ -169,3 +169,10 @@ Q25 (your local `/asm` folder), Q30 (AI co-author trailer in commits), Q32 (lice
 31. **Docs.** (a) README only (build, run, status table of supported opcodes); (b) README + `docs/design.md` + a decisions log, like dartify's docs-driven process.
     **Rec:** (b), kept short.
 32. **Licence.** The repo is public with no licence. Add one (MIT, Apache-2.0, dual MIT/Apache)? Your call; I won't add one unless you say.
+
+## Answered 2026-12-13
+
+All questions are settled. The final answers, including the ones you changed (Q5 NASM syntax, Q28/Q44 real-time
+speed with a multiplier, Q30 no AI attribution, Q32 dual Apache-2.0 and MIT, Q40 gpui first), are recorded in
+[decisions.md](decisions.md).
+
