@@ -158,7 +158,7 @@ impl<B: Bus> Cpu<B> {
             // Two INTA cycles; the vector comes on the second.
             self.line_bus(0x19a, BusKind::IntAck, None, 0, None, 0);
             self.line_susp(0x19b);
-            let v = self.line_bus(0x19c, BusKind::IntAck, None, 0, None, 0) as u8;
+            let v = self.line_bus(0x19c, BusKind::IntAck, None, 0, None, 1) as u8;
             self.interrupt(v);
         }
         true

@@ -352,7 +352,8 @@ impl<B: Bus> Cpu<B> {
                 }
             }
             BusKind::IntAck => {
-                c.data = self.bus.inta() as u16;
+                // The EU marks the second cycle in the data it asks with.
+                c.data = self.bus.inta(c.data != 0) as u16;
             }
             BusKind::Halt | BusKind::Passive => {}
         }

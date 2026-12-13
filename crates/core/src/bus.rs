@@ -35,8 +35,11 @@ pub trait Bus {
         false
     }
 
-    /// The vector byte an interrupt controller returns in the second INTA cycle.
-    fn inta(&mut self) -> u8 {
+    /// One of the two interrupt acknowledge cycles that answer INTR. An
+    /// 8259 takes the request into service on the first (`second` false)
+    /// and puts the vector byte on the bus in the second, which is the one
+    /// the CPU reads.
+    fn inta(&mut self, _second: bool) -> u8 {
         0xFF
     }
 

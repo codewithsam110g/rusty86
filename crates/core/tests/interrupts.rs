@@ -46,7 +46,7 @@ impl Bus for Rig {
     fn take_nmi(&mut self) -> bool {
         std::mem::take(&mut self.nmi)
     }
-    fn inta(&mut self) -> u8 {
+    fn inta(&mut self, _second: bool) -> u8 {
         self.inta_cycles += 1;
         self.intr = false;
         self.vector
