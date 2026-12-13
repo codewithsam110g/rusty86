@@ -110,12 +110,19 @@ impl Cga {
         }
     }
 
+    /// Where the beam is at CPU clock `now`: scan line (0 to 261) and dot
+    /// (0 to 911) of the frame. The picture is lines 0 to 199 and dots 0 to
+    /// 639; vertical retrace is lines 224 to 239.
+    pub fn beam(now: u64) -> (u16, u16) {
+        let dot = (now * DOTS_PER_CLOCK) % (DOTS_PER_LINE * LINES);
+        ((dot / DOTS_PER_LINE) as u16, (dot % DOTS_PER_LINE) as u16)
+    }
+
     /// Bit 0: the beam is outside the displayed area, so memory can be
     /// touched without snow. Bit 3: vertical retrace.
-    fn status(&self, now: u64) -> u8 {
-        let dot = (now * DOTS_PER_CLOCK) % (DOTS_PER_LINE * LINES);
-        let line = dot / DOTS_PER_LINE;
-        let col = dot % DOTS_PER_LINE;
+    pub fn status(&self, now: u64) -> u8 {
+        let (line, col) = Self::beam(now);
+        let (line, col) = (line as u64, col as u64);
         let mut s = 0xF0;
         if line >= ACTIVE_LINES || col >= ACTIVE_DOTS {
             s |= 0x01;

@@ -116,6 +116,11 @@ impl Pic {
     }
 
     /// The interrupt request register: lines waiting for service.
+    /// The level of each IR input.
+    pub fn lines(&self) -> u8 {
+        self.lines
+    }
+
     pub fn irr(&self) -> u8 {
         self.irr
     }

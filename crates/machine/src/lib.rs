@@ -93,6 +93,9 @@ pub struct Board {
     refresh_line: bool,
     /// Refresh transfers DMA channel 0 has made.
     pub refreshes: u64,
+    /// Each clock's signals, while recording.
+    signals: Option<Vec<Signals>>,
+    floppy_moved: bool,
 }
 
 impl Board {
@@ -119,7 +122,22 @@ impl Board {
             clocks: 0,
             refresh_line: false,
             refreshes: 0,
+            signals: None,
+            floppy_moved: false,
         })
+    }
+
+    /// Start or stop recording each clock's [`Signals`].
+    pub fn record_signals(&mut self, on: bool) {
+        self.signals = on.then(Vec::new);
+    }
+
+    /// The signals recorded since the last call.
+    pub fn take_signals(&mut self) -> Vec<Signals> {
+        self.signals
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     fn mem_peek(&self, addr: u32) -> u8 {
@@ -150,6 +168,7 @@ impl Board {
 
     /// A DMA transfer on channel 2 for the floppy controller.
     fn floppy_dma(&mut self) {
+        self.floppy_moved = true;
         let kind = self.dma.channels[2].transfer_type();
         let (addr, tc) = self.dma.transfer(2);
         if tc {
@@ -239,7 +258,10 @@ impl Bus for Board {
 
     fn clock(&mut self) {
         self.clocks += 1;
-        if self.clocks.is_multiple_of(4) {
+        let refreshes = self.refreshes;
+        self.floppy_moved = false;
+        let pit_tick = self.clocks.is_multiple_of(4);
+        if pit_tick {
             self.timer_tick();
         }
         self.ppi.clock(self.clocks);
@@ -249,9 +271,60 @@ impl Bus for Board {
             self.floppy_dma();
         }
         self.pic.set_line(6, self.fdc.irq());
-        self.speaker
-            .clock(self.ppi.speaker_data() && self.pit.counters[2].out());
+        let speaker = self.ppi.speaker_data() && self.pit.counters[2].out();
+        self.speaker.clock(speaker);
+        if self.signals.is_some() {
+            let s = Signals {
+                clock: self.clocks,
+                irq_lines: self.pic.lines(),
+                irr: self.pic.irr(),
+                isr: self.pic.isr(),
+                imr: self.pic.imr(),
+                intr: self.pic.int(),
+                pit: [0, 1, 2].map(|n| self.pit.counters[n].out()),
+                pit_tick,
+                refresh: self.refreshes != refreshes,
+                floppy_dma: self.floppy_moved,
+                speaker,
+                beam: cga::Cga::beam(self.clocks),
+                outside_picture: self.cga.status(self.clocks) & 0x01 != 0,
+                vertical_retrace: self.cga.status(self.clocks) & 0x08 != 0,
+            };
+            if let Some(v) = self.signals.as_mut() {
+                v.push(s);
+            }
+        }
     }
+}
+
+/// What the rest of the PC was doing on one CPU clock, for the teaching
+/// mode's whole-system timeline. Recorded only when asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signals {
+    /// CPU clocks since power on.
+    pub clock: u64,
+    /// The interrupt controller's inputs (bit n is IRn), what it has
+    /// waiting, in service and masked, and its INTR output.
+    pub irq_lines: u8,
+    pub irr: u8,
+    pub isr: u8,
+    pub imr: u8,
+    pub intr: bool,
+    /// The timer's three outputs: the clock tick, refresh and the speaker.
+    pub pit: [bool; 3],
+    /// The timer counted on this clock (every fourth).
+    pub pit_tick: bool,
+    /// DMA channel 0 made a refresh read on this clock.
+    pub refresh: bool,
+    /// DMA channel 2 moved a byte for the floppy controller on this clock.
+    pub floppy_dma: bool,
+    /// The speaker cone is pushed out.
+    pub speaker: bool,
+    /// The CGA beam's scan line and dot, and its status register bits:
+    /// outside the picture and vertical retrace.
+    pub beam: (u16, u16),
+    pub outside_picture: bool,
+    pub vertical_retrace: bool,
 }
 
 /// The whole PC.
@@ -363,6 +436,32 @@ mod tests {
         pc.run_for(1000);
         assert_eq!(pc.screen_text()[0], "OK");
         assert!(pc.cpu.is_halted());
+    }
+
+    #[test]
+    fn signals_are_recorded_for_every_clock_while_asked() {
+        let mut pc = Pc::new(&Config::new(rom())).unwrap();
+        let b = &mut pc.cpu.bus;
+        b.clock();
+        assert!(b.take_signals().is_empty());
+        b.record_signals(true);
+        // Timer 0 in mode 2 with a count of 3: its output drops on the
+        // timer's third count from loading, every 12 CPU clocks.
+        b.pit.write(3, 0x34);
+        b.pit.write(0, 3);
+        b.pit.write(0, 0);
+        for _ in 0..48 {
+            b.clock();
+        }
+        let s = b.take_signals();
+        assert_eq!(s.len(), 48);
+        assert!(s.windows(2).all(|w| w[1].clock == w[0].clock + 1));
+        assert_eq!(s.iter().filter(|x| x.pit_tick).count(), 12);
+        assert!(s.iter().any(|x| !x.pit[0]) && s.iter().any(|x| x.pit[0]));
+        assert!(s.iter().all(|x| x.beam == cga::Cga::beam(x.clock)));
+        b.record_signals(false);
+        b.clock();
+        assert!(b.take_signals().is_empty());
     }
 
     #[test]
