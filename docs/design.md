@@ -122,6 +122,22 @@ holding `retf 2`. When the CPU is about to run a stub, `Dos::step` does the
 service in Rust, between two instructions, and the stub then returns with the
 flags the service set. The program's clocks are all counted by the CPU.
 
+## Teaching mode (`crates/teach`, `crates/gui`)
+
+The CPU records every clock of an instruction when asked (`record_clocks`).
+A `Session` runs one instruction at a time, keeps its clocks and shows them
+one by one. Stepping by microcode line moves to the next clock whose `mc`
+differs; by bus cycle, to the next T1. Going back within an instruction moves
+along the recorded clocks; going back further restores a snapshot (the CPU
+and its bus are `Clone`) taken every 256 instructions and runs forward again,
+which gives the same clocks because nothing in the machine is random.
+
+`rusty86 teach` prints the session as text. `rusty86-gui` draws the same
+thing in a gpui window: the clock table around the clock on show, the
+registers before and after the instruction with the changed ones marked, and
+the program's output. All it keeps beyond the session is whether it is
+playing.
+
 ## Tests
 
 | Test | What it checks |

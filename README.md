@@ -23,8 +23,29 @@ It is heading for two things:
   single-step trap, HLT, WAIT and interrupted REP strings have their own
   tests of what runs and where execution resumes. How many clocks an
   interrupt takes to be accepted is not yet checked against a real chip.
-- **Not yet:** the PC around the CPU, the window and the teaching views. See
-  [docs/workflow-proposal.md](docs/workflow-proposal.md) for the plan.
+- **Teaching mode.** Steps forwards and back by clock, bus cycle, microcode
+  line or instruction, in the terminal or in a window.
+- **Not yet:** the PC around the CPU, its screen, and the fuller teaching
+  views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
+  plan.
+
+## Building
+
+Rust 1.100 or later. The window (`rusty86-gui`) uses
+[gpui](https://github.com/zed-industries/gpui); on Linux it needs the X11
+and Wayland development libraries:
+
+```sh
+# Debian and Ubuntu
+sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+    libwayland-dev libfreetype-dev libfontconfig-dev
+```
+
+To build only the command-line tools, which need nothing beyond Rust:
+
+```sh
+cargo build --release -p rusty86-cli
+```
 
 ## Using it
 
@@ -45,6 +66,12 @@ target/release/rusty86 teach program.com
 
 # Disassemble.
 target/release/rusty86 disasm program.com
+
+# The teaching mode in a window. Right and Left step a clock, L, B and I a
+# microcode line, bus cycle or instruction (with Shift to go back), Space
+# plays at --rate clocks a second.
+target/release/rusty86-gui program.com
+target/release/rusty86-gui --rate 20 program.com
 ```
 
 The DOS stand-in answers INT 20h and INT 21h functions 00h, 01h, 02h, 06h,
@@ -59,6 +86,7 @@ on the emulated PC.
 | `crates/dos` (`rusty86-dos`) | The .COM loader and DOS services |
 | `crates/teach` (`rusty86-teach`) | Teaching mode: stepping and rewinding by clock, bus cycle, microcode line or instruction |
 | `crates/cli` (`rusty86-cli`) | The `rusty86` command |
+| `crates/gui` (`rusty86-gui`) | The teaching window, drawn with gpui |
 
 [docs/design.md](docs/design.md) explains how the core works.
 

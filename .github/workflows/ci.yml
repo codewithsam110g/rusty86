@@ -24,6 +24,12 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+            libfreetype-dev libfontconfig-dev
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -34,8 +40,6 @@ jobs:
           key: sst-${{ hashFiles('scripts/fetch-singlesteptests.sh') }}
       - name: Fetch SingleStepTests
         run: scripts/fetch-singlesteptests.sh
-      - name: NASM
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
       - name: Test
         env:
           RUSTY86_SST_REQUIRED: "1"

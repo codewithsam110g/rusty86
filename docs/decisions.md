@@ -130,3 +130,16 @@ is marked in the code. MartyPC's microcode listing tables (reenigne's ROM listin
 
 Conventional commit prefixes (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`, `ci:`), no AI
 attribution trailers. Branch history was rewritten once to remove earlier trailers.
+
+## 2026-12-13: the window
+
+The teaching window (`crates/gui`) uses gpui 0.3.0 from crates.io, following Q40. Three things it brings:
+
+- It needs Rust 1.100 or later (`rust-version` is set on that crate only; the others build on older Rust).
+- On Linux the `gpui_platform` crate must be asked for its `x11` and `wayland` features. Without them it
+  starts headless and opens no window, with no error.
+- On Linux it links against libxkbcommon, libxkbcommon-x11, libxcb, freetype and fontconfig, so their
+  development packages are needed to build it. CI installs them; the README lists them.
+
+It was checked under Xvfb with Mesa's software Vulkan driver: the window draws, the keys step, Play runs
+and Q quits. It has not been tried on macOS, Windows or a Wayland desktop.
