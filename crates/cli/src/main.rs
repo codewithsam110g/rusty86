@@ -25,9 +25,10 @@ Usage:
       Walk through a .COM program one clock, bus cycle, microcode line or
       instruction at a time, forwards and back. Program input is empty and
       output is kept to show on request.
-  rusty86 pc --bios FILE [--seconds S] [--ram KB] [--floppies N]
-      Power on an XT-class PC with an 8086 and the given BIOS ROM, run it
-      for S seconds of emulated time (default 5) and print its screen.
+  rusty86 pc --bios FILE [--floppy IMAGE] [--seconds S] [--ram KB] [--floppies N]
+      Power on an XT-class PC with an 8086 and the given BIOS ROM, with a
+      write-protected disk image in drive A:, run it for S seconds of
+      emulated time (default 5) and print its screen.
   rusty86 disasm [--org N] FILE
       Disassemble FILE in NASM syntax. N is decimal, 0x.. or ..h; it
       defaults to 100h for .COM files and 0 otherwise.

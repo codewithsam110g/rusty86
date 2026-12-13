@@ -11,6 +11,7 @@
 
 pub mod cga;
 pub mod dma;
+pub mod fdc;
 pub mod pic;
 pub mod pit;
 pub mod ppi;
@@ -82,6 +83,7 @@ pub struct Board {
     pub pit: pit::Pit,
     pub dma: dma::Dma,
     pub ppi: ppi::Ppi,
+    pub fdc: fdc::Fdc,
     /// NMI mask register at A0h.
     pub nmi_enabled: bool,
     /// CPU clocks since power on.
@@ -109,6 +111,7 @@ impl Board {
             pit: pit::Pit::new(),
             dma: dma::Dma::new(),
             ppi: ppi::Ppi::new(config.switches()),
+            fdc: fdc::Fdc::new(config.floppies.min(4) as usize),
             nmi_enabled: false,
             clocks: 0,
             refresh_line: false,
@@ -141,6 +144,31 @@ impl Board {
         }
         self.refresh_line = refresh;
     }
+
+    /// A DMA transfer on channel 2 for the floppy controller.
+    fn floppy_dma(&mut self) {
+        let kind = self.dma.channels[2].transfer_type();
+        let (addr, tc) = self.dma.transfer(2);
+        if tc {
+            self.fdc.terminal_count();
+        }
+        match kind {
+            // Write: from the device to memory.
+            1 => {
+                let v = self.fdc.dma_read();
+                self.write(addr, v);
+            }
+            // Read: from memory to the device.
+            2 => {
+                let v = self.mem_peek(addr);
+                self.fdc.dma_write(v);
+            }
+            // Verify: the device's byte goes nowhere.
+            _ => {
+                self.fdc.dma_read();
+            }
+        }
+    }
 }
 
 impl Bus for Board {
@@ -171,6 +199,7 @@ impl Bus for Board {
                 self.ppi.read((port & 3) as u8, t2)
             }
             0x3D0..=0x3DF => self.cga.read((port & 0x0F) as u8, self.clocks),
+            0x3F0..=0x3F7 => self.fdc.read(port as u8),
             _ => 0xFF,
         }
     }
@@ -187,6 +216,7 @@ impl Bus for Board {
             0x080..=0x09F => self.dma.write_page((port & 3) as u8, value),
             0x0A0..=0x0BF => self.nmi_enabled = value & 0x80 != 0,
             0x3D0..=0x3DF => self.cga.write((port & 0x0F) as u8, value),
+            0x3F0..=0x3F7 => self.fdc.write(port as u8, value),
             _ => {}
         }
     }
@@ -211,6 +241,11 @@ impl Bus for Board {
         }
         self.ppi.clock(self.clocks);
         self.pic.set_line(1, self.ppi.irq());
+        self.fdc.clock(self.clocks);
+        if self.fdc.drq() && self.dma.ready(2) {
+            self.floppy_dma();
+        }
+        self.pic.set_line(6, self.fdc.irq());
     }
 }
 
@@ -248,6 +283,21 @@ impl Pc {
     /// A key was pressed or released (an XT scan code; add 80h for release).
     pub fn key(&mut self, scan_code: u8) {
         self.cpu.bus.ppi.key(scan_code);
+    }
+
+    /// Put a disk image in floppy drive `n` (0 is A:).
+    pub fn insert_floppy(
+        &mut self,
+        n: usize,
+        image: Vec<u8>,
+        write_protected: bool,
+    ) -> Result<(), fdc::DiskError> {
+        self.cpu.bus.fdc.insert(n, image, write_protected)
+    }
+
+    /// The disk in floppy drive `n`, and whether it has been written.
+    pub fn floppy(&self, n: usize) -> Option<(&[u8], bool)> {
+        self.cpu.bus.fdc.disk(n)
     }
 
     /// The text on the CGA screen.

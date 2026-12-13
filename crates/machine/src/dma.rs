@@ -157,8 +157,9 @@ impl Dma {
     }
 
     /// Run one transfer on channel `n`, returning its 20-bit memory
-    /// address. Updates address and count, and handles terminal count.
-    pub fn transfer(&mut self, n: usize) -> u32 {
+    /// address and whether it reached terminal count (the TC pin the device
+    /// sees). Updates address and count.
+    pub fn transfer(&mut self, n: usize) -> (u32, bool) {
         let ch = &mut self.channels[n];
         let addr = (ch.page as u32) << 16 | ch.address as u32;
         ch.address = if ch.decrementing() {
@@ -178,7 +179,7 @@ impl Dma {
                 self.mask |= 1 << n;
             }
         }
-        addr
+        (addr, wrapped)
     }
 }
 
@@ -209,9 +210,9 @@ mod tests {
         d.write(0x01, 0x00);
         d.write(0x0A, 0x00); // unmask
         assert!(d.ready(0));
-        assert_eq!(d.transfer(0), 0);
+        assert_eq!(d.transfer(0), (0, false));
         assert_eq!(d.read(0x08) & 1, 0);
-        assert_eq!(d.transfer(0), 1);
+        assert_eq!(d.transfer(0), (1, true));
         assert_eq!(d.read(0x08) & 1, 1);
         assert_eq!(d.read(0x08) & 1, 0, "reading clears it");
         assert_eq!(d.channels[0].count, 1);

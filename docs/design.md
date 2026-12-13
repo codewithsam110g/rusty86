@@ -128,8 +128,20 @@ raises IR1 when a scan code is ready, and is cleared through port B. The CGA
 status port works out the display enable and vertical retrace bits from the
 clock count: 912 dots a line, 262 lines, three dots per CPU clock.
 
-Not modelled yet: the clocks the refresh DMA cycles take from the CPU, the
-floppy controller, the speaker's sound, and anything the CGA card draws.
+The floppy controller (`fdc.rs`) is a µPD765 behind the XT adapter's
+digital output register, with up to four drives holding raw images of the
+standard sizes (160 KB to 2.88 MB). It runs SPECIFY, SENSE DRIVE STATUS,
+RECALIBRATE, SEEK, SENSE INTERRUPT STATUS, READ and WRITE DATA (deleted
+data and READ TRACK as plain reads), READ ID and FORMAT TRACK, moving data
+through DMA channel 2 and stopping on its terminal count. Time is the
+drive's: a step takes what SPECIFY set, the disk turns at 300 rpm with its
+sectors evenly spaced, and a byte passes every 32 µs, so a byte the DMA does
+not take in time is an overrun. A drive with its motor off or no disk sends
+no index pulses, so a command on it never ends and the BIOS's timeout
+handles it, as on the real machine.
+
+Not modelled yet: the clocks the refresh and floppy DMA cycles take from the
+CPU, the speaker's sound, and anything the CGA card draws.
 `Pc` wraps a `Cpu<Board>` with a way to run for a number of clocks, press
 keys and read the text screen.
 

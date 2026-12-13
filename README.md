@@ -26,12 +26,11 @@ It is heading for two things:
 - **Teaching mode.** Steps forwards and back by clock, bus cycle, microcode
   line or instruction, in the terminal or in a window.
 - **The PC.** An IBM XT-style board around the CPU: interrupt controller,
-  timer, DMA controller, keyboard and switches, and a CGA card. With the
-  open-source GLaBIOS it passes every power-on self test up to the floppy
-  controller, then tries to boot after a key press.
-- **Not yet:** the floppy controller and disks (so DOS does not boot yet),
-  the PC's screen in a window, graphics modes, sound, and the fuller
-  teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
+  timer, DMA controller, keyboard and switches, CGA card and floppy
+  controller with disk images. With the open-source GLaBIOS it passes every
+  power-on self test and boots from a floppy image.
+- **Not yet:** the PC's screen in a window, a DOS boot checked end to end,
+  graphics modes, sound, and the fuller teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
   plan.
 
 ## Building
@@ -73,6 +72,7 @@ target/release/rusty86 teach program.com
 # emulated time.
 scripts/fetch-glabios.sh
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 10
+target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 
 # Disassemble.
 target/release/rusty86 disasm program.com
@@ -85,8 +85,8 @@ target/release/rusty86-gui --rate 20 program.com
 ```
 
 The DOS stand-in answers INT 20h and INT 21h functions 00h, 01h, 02h, 06h,
-09h, 25h, 30h, 35h and 4Ch. It is for small test programs; real DOS will boot
-on the emulated PC once it has a floppy controller.
+09h, 25h, 30h, 35h and 4Ch. It is for small test programs; real DOS boots on
+the emulated PC instead.
 
 No BIOS or DOS images are in this repository. `scripts/fetch-glabios.sh`
 downloads a pinned release of [GLaBIOS](https://github.com/640-KB/GLaBIOS)
@@ -115,8 +115,9 @@ scripts/fetch-singlesteptests.sh --full   # all 1,354,935 cases
 cargo test --release -p rusty86-core --test sst -- --ignored
 ```
 
-With the GLaBIOS ROM fetched, a test follows its power-on self test through
-to the boot attempt; without it that test is skipped.
+With the GLaBIOS ROM fetched, tests follow its power-on self test and boot a
+floppy holding `tests/programs/boot.asm`, which reads and writes the disk
+through the BIOS; without the ROM those tests are skipped.
 
 The program tests under `tests/programs` are assembled with
 [NASM](https://nasm.us), so it needs to be installed; without it they are

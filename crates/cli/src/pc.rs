@@ -5,7 +5,10 @@ use rusty86_machine::{CPU_HZ, Config, Pc};
 use std::process::ExitCode;
 
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
-    let (opts, rest) = split_options(args, &["--bios", "--seconds", "--ram", "--floppies"])?;
+    let (opts, rest) = split_options(
+        args,
+        &["--bios", "--seconds", "--ram", "--floppies", "--floppy"],
+    )?;
     if !rest.is_empty() {
         return Err(format!("unexpected argument {}", rest[0]));
     }
@@ -32,6 +35,11 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
         };
     }
     let mut pc = Pc::new(&config).map_err(|e| e.to_string())?;
+    if let Some(path) = get("--floppy", &opts) {
+        let image = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+        pc.insert_floppy(0, image, true)
+            .map_err(|e| format!("{path}: {e}"))?;
+    }
     pc.run_for((seconds * CPU_HZ) as u64);
     for line in pc.screen_text() {
         println!("{line}");

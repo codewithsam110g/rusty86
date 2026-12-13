@@ -1,12 +1,16 @@
-//! Power on the PC with GLaBIOS and follow its power-on self test to the
-//! boot attempt.
+//! Power on the PC with GLaBIOS, follow its power-on self test, and boot a
+//! floppy.
 //!
 //! The ROM is not part of this repository; scripts/fetch-glabios.sh
 //! downloads it. Without it these tests note that and pass, unless
-//! RUSTY86_BIOS_REQUIRED=1.
+//! RUSTY86_BIOS_REQUIRED=1. The boot sector is tests/programs/boot.asm,
+//! assembled with NASM (skipped without it unless RUSTY86_NASM_REQUIRED is
+//! set).
 
 use rusty86_machine::{CPU_HZ, Config, Pc};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ROM: &str = "GLABIOS_0.4.2_8T.ROM";
 
@@ -48,39 +52,156 @@ fn press(pc: &mut Pc, scan_code: u8) {
 }
 
 #[test]
-fn post_passes_and_the_boot_attempt_follows_a_key() {
+fn post_passes_and_boot_fails_without_a_disk() {
     let Some(bios) = rom() else { return };
     let mut pc = Pc::new(&Config::new(bios)).unwrap();
 
-    // Every test before the floppy controller passes: the checksum, DMA,
-    // timer, interrupt controller, memory and keyboard.
+    // Every self test passes: the checksum, DMA, timer, interrupt
+    // controller, memory, keyboard and floppy controller.
     assert!(
         run_until(&mut pc, "RAM    [ 640 KB OK ]", 10),
         "{:#?}",
         pc.screen_text()
     );
     assert!(
-        run_until(&mut pc, "Video  [ CGA ]", 5),
+        run_until(&mut pc, "FDD    [ 1 ]", 10),
         "{:#?}",
         pc.screen_text()
     );
 
-    // There is no floppy controller yet, so POST reports it and waits for a
-    // key, which the timer and keyboard interrupts must both work to see.
-    assert!(
-        run_until(&mut pc, "Press the Any Key", 20),
-        "{:#?}",
-        pc.screen_text()
-    );
-    let screen = pc.screen_text();
-    assert!(screen.iter().any(|l| l == "FDC"), "{screen:#?}");
-    let ticks = u16::from_le_bytes([pc.board().ram[0x46C], pc.board().ram[0x46D]]);
-    assert!(ticks > 0, "the timer interrupt never ran");
-
-    press(&mut pc, 0x39);
+    // With no disk the boot attempt fails, and the BIOS waits for a key,
+    // which needs the timer and keyboard interrupts to see.
     assert!(
         run_until(&mut pc, "Disk Boot Fail", 20),
         "{:#?}",
         pc.screen_text()
     );
+    assert!(!pc.screen_text().iter().any(|l| l.contains("POST Error")));
+    let ticks = u16::from_le_bytes([pc.board().ram[0x46C], pc.board().ram[0x46D]]);
+    assert!(ticks > 0, "the timer interrupt never ran");
+
+    // A key starts the machine again from the top.
+    press(&mut pc, 0x39);
+    assert!(
+        run_until_gone(&mut pc, "Disk Boot Fail", 10),
+        "{:#?}",
+        pc.screen_text()
+    );
+    assert!(
+        run_until(&mut pc, "Disk Boot Fail", 30),
+        "{:#?}",
+        pc.screen_text()
+    );
+}
+
+/// Run until no line of the screen holds `text`, for at most `seconds`.
+fn run_until_gone(pc: &mut Pc, text: &str, seconds: u32) -> bool {
+    for _ in 0..seconds * 10 {
+        pc.run_for(CPU_HZ as u64 / 10);
+        if !pc.screen_text().iter().any(|l| l.contains(text)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn assemble(name: &str) -> Option<Vec<u8>> {
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/programs/{name}.asm"));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let out = std::env::temp_dir().join(format!(
+        "rusty86-machine-{}-{n}-{name}.bin",
+        std::process::id()
+    ));
+    match Command::new("nasm")
+        .args(["-f", "bin", "-o"])
+        .arg(&out)
+        .arg(&src)
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        Ok(s) => panic!("nasm failed on {name}.asm: {s}"),
+        Err(e) => {
+            assert!(
+                std::env::var_os("RUSTY86_NASM_REQUIRED").is_none(),
+                "nasm is required but could not run: {e}"
+            );
+            eprintln!("skipping: nasm not found ({e})");
+            return None;
+        }
+    }
+    let bytes = std::fs::read(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    Some(bytes)
+}
+
+/// A 360 KB disk: the boot sector, and text where it reads it.
+fn boot_disk() -> Option<Vec<u8>> {
+    let boot = assemble("boot")?;
+    let mut disk = vec![0; 368_640];
+    let at = |c: usize, h: usize, r: usize| ((c * 2 + h) * 9 + r - 1) * 512;
+    disk[..512].copy_from_slice(&boot);
+    let put = |disk: &mut Vec<u8>, at: usize, text: &[u8]| {
+        disk[at..at + text.len()].copy_from_slice(text)
+    };
+    put(&mut disk, at(0, 0, 2), b"Sectors 2 to 9 read\r\n\0");
+    put(
+        &mut disk,
+        at(1, 1, 9),
+        b"Cylinder 1 head 1 sector 9 read\r\n\0",
+    );
+    Some(disk)
+}
+
+#[test]
+fn a_floppy_boots_and_is_read_and_written() {
+    let Some(bios) = rom() else { return };
+    let Some(disk) = boot_disk() else { return };
+    let mut pc = Pc::new(&Config::new(bios)).unwrap();
+    pc.insert_floppy(0, disk.clone(), false).unwrap();
+
+    assert!(
+        run_until(&mut pc, "rusty86 boot sector", 30),
+        "{:#?}",
+        pc.screen_text()
+    );
+    assert!(
+        run_until(&mut pc, "Write and read back match", 10),
+        "{:#?}",
+        pc.screen_text()
+    );
+    let screen = pc.screen_text();
+    assert!(
+        screen.iter().any(|l| l == "Sectors 2 to 9 read"),
+        "{screen:#?}"
+    );
+    assert!(
+        screen
+            .iter()
+            .any(|l| l == "Cylinder 1 head 1 sector 9 read"),
+        "{screen:#?}"
+    );
+
+    // The boot sector is now also at cylinder 2, head 0, sector 1.
+    let (image, changed) = pc.floppy(0).unwrap();
+    assert!(changed);
+    let at = 2 * 2 * 9 * 512;
+    assert_eq!(&image[at..at + 512], &disk[..512]);
+}
+
+#[test]
+fn a_write_protected_floppy_refuses_the_write() {
+    let Some(bios) = rom() else { return };
+    let Some(disk) = boot_disk() else { return };
+    let mut pc = Pc::new(&Config::new(bios)).unwrap();
+    pc.insert_floppy(0, disk, true).unwrap();
+
+    // The BIOS reports status 03h, write protected.
+    assert!(
+        run_until(&mut pc, "Disk error 03", 40),
+        "{:#?}",
+        pc.screen_text()
+    );
+    assert!(!pc.floppy(0).unwrap().1);
 }
