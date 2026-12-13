@@ -586,7 +586,7 @@ fn run_test(
     }
 
     if show {
-        eprintln!("SHOW {} `{}`\n{errors}", t.index, t.name);
+        eprintln!("SHOW {} q{} {:02X?} `{}`\n{errors}", t.index, t.init.queue.len(), t.bytes, t.name);
         errors.clear();
     }
     if errors.is_empty() {
