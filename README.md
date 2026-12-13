@@ -33,9 +33,12 @@ It is heading for two things:
   colours, blinking and cursor, and the 320x200 and 640x200 graphics modes
   with their palettes; it takes keys as the XT keyboard sends them, and
   runs in real time or at a multiple of it.
-- **Not yet:** a DOS boot checked end to end, sound, save states, and the
-  fuller teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
-  plan.
+- **Sound and save states.** The speaker is turned into samples (`rusty86 pc
+  --wav OUT` writes them to a file); the window does not play them yet. The
+  window can save the whole PC's state and go back to it, kept in memory.
+- **Not yet:** a DOS boot checked end to end, sound from the window, save
+  states in files, and the fuller teaching views. See
+  [docs/workflow-proposal.md](docs/workflow-proposal.md) for the plan.
 
 ## Building
 
@@ -77,9 +80,11 @@ target/release/rusty86 teach program.com
 scripts/fetch-glabios.sh
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 10
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
+# The same, keeping the speaker's sound (the BIOS beeps after its tests).
+target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 8 --wav beep.wav
 
-# The PC in a window. Keys go to the PC; the buttons set the speed, pause
-# and power cycle it. --writable saves what the PC writes back to the image.
+# The PC in a window. Keys go to the PC; the buttons set the speed, pause,
+# power cycle it, and save and load its state. --writable saves what the PC writes back to the image.
 target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img --writable --speed 2
 

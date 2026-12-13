@@ -215,3 +215,14 @@ one image inside a border of the background colour, made again only when
 the screen changes and letting go of the old one so the window does not keep
 an image for every frame. Composite colour (the artefact colours of 640x200
 on a TV) is not drawn.
+
+Save state keeps a copy of the whole `Pc` (it is `Clone`: CPU, board,
+memory and disks), and Load state puts it back, so a writable disk goes back
+too and is saved to its file as it then is. States are not written to files
+yet; that needs a file format for every part's state.
+
+The speaker (`crates/machine/src/speaker.rs`) is timer 2's output, let
+through by port B's speaker data bit. Every CPU clock adds to the current
+sample, and a sample at 48 kHz is the share of its clocks with the cone
+pushed out, from 0 to 1. At most a second is kept for whoever takes them.
+The window does not play sound yet: that needs an audio output library.
