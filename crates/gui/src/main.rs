@@ -3,7 +3,9 @@
 //! The window is a thin view of a [`rusty86_teach::Session`]: the clock
 //! table of the instruction on show, the registers either side of it and
 //! what the program has printed, with buttons and keys to step forwards and
-//! back by clock, microcode line, bus cycle or instruction.
+//! back by clock, microcode line, bus cycle or instruction. With `--bios` it
+//! walks through the whole PC instead, and each clock also shows what the
+//! interrupt controller, timer, DMA, speaker and CGA beam are doing.
 
 mod model;
 
@@ -12,23 +14,29 @@ use gpui::{
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use model::{Model, changed, flags, named};
+use model::{Model, changed, describe, flags, named};
 use rusty86_dos::{BufferConsole, Dos};
-use rusty86_teach::{Unit, text};
+use rusty86_machine::{Config, Pc};
+use rusty86_teach::Unit;
 use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "\
 usage: rusty86-gui [--rate N] program.com [arguments]
+       rusty86-gui [--rate N] --bios FILE
 
-Opens the teaching window on a DOS .COM program.
-  --rate N   clocks a second while playing (default 8)
+Opens the teaching window on a DOS .COM program, or on the whole PC from
+power on with the given BIOS ROM.
+  --rate N      clocks a second while playing (default 8)
+  --bios FILE   walk through the PC rather than a program
 
 In the window:
   Right, Left       next or previous clock
   L, Shift+L        next or previous microcode line
   B, Shift+B        next or previous bus cycle
   I, Shift+I        next or previous instruction
+  N                 next interrupt acknowledge (the CPU answering the PIC)
+  O                 next I/O read or write
   Space             play or pause
   Q                 quit";
 
@@ -39,6 +47,13 @@ const CONTEXT: usize = 20;
 const COLUMNS: &str = "T-state, bus status, address and segment at T1, the 8288 command, \
 what the EU took from the queue (F first byte, S later byte, shown one clock late like the \
 QS pins), the queue, and the microcode ROM line.";
+
+/// The same, with the board's columns that follow in the PC.
+const PC_COLUMNS: &str = "T-state, bus status, address and segment at T1, the 8288 command, \
+the EU's queue op (shown one clock late like the QS pins), the queue and the microcode ROM \
+line; then the PIC's waiting and in-service bits and INTR, the timer's three outputs, DMA \
+(R refresh, F floppy), the speaker, and the CGA beam's line and dot (v retrace, o outside \
+the picture).";
 
 actions!(
     rusty86,
@@ -51,6 +66,8 @@ actions!(
         PrevBus,
         NextInstruction,
         PrevInstruction,
+        NextInterrupt,
+        NextIo,
         TogglePlay,
         Quit
     ]
@@ -152,6 +169,15 @@ impl Teach {
             ),
         ];
         let mut bar = div().flex().flex_wrap().gap_3().items_center();
+        if self.model.is_pc() {
+            bar = bar
+                .child(self.button("next-int", "Next interrupt ▶", cx, |t, cx| {
+                    t.step(Unit::Interrupt, false, cx)
+                }))
+                .child(self.button("next-io", "Next I/O ▶", cx, |t, cx| {
+                    t.step(Unit::Io, false, cx)
+                }));
+        }
         for (unit, name, [back_id, next_id]) in units {
             bar = bar.child(
                 div()
@@ -182,7 +208,7 @@ impl Teach {
                 div()
                     .px_2()
                     .text_color(rgb(colours::DIM))
-                    .child(text::CLOCK_HEADER),
+                    .child(self.model.header()),
             );
         for row in self.model.rows(CONTEXT) {
             let mut r = div().px_2().child(row.text);
@@ -243,12 +269,44 @@ impl Teach {
         } else {
             out.into()
         };
+        let title = if self.model.is_pc() {
+            "Screen"
+        } else {
+            "Program output"
+        };
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_color(rgb(colours::DIM)).child("Program output"))
-            .child(div().font_family(MONO).text_size(px(13.0)).child(shown))
+            .child(div().text_color(rgb(colours::DIM)).child(title))
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_size(px(11.0))
+                    .whitespace_nowrap()
+                    .children(shown.lines().map(|l| SharedString::from(l.to_string()))),
+            )
+    }
+
+    /// What the rest of the PC is doing on the clock on show.
+    fn system(&self) -> Option<Div> {
+        let s = self.model.signals()?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(rgb(colours::DIM))
+                        .child("The rest of the PC"),
+                )
+                .children(
+                    describe(&s)
+                        .into_iter()
+                        .map(|l| div().text_size(px(13.0)).child(l)),
+                ),
+        )
     }
 }
 
@@ -278,6 +336,10 @@ impl Render for Teach {
             .on_action(
                 cx.listener(|t, _: &PrevInstruction, _, cx| t.step(Unit::Instruction, true, cx)),
             )
+            .on_action(
+                cx.listener(|t, _: &NextInterrupt, _, cx| t.step(Unit::Interrupt, false, cx)),
+            )
+            .on_action(cx.listener(|t, _: &NextIo, _, cx| t.step(Unit::Io, false, cx)))
             .on_action(cx.listener(|t, _: &TogglePlay, _, cx| t.toggle_play(cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .size_full()
@@ -316,6 +378,7 @@ impl Render for Teach {
                             .flex_col()
                             .gap_3()
                             .child(panel().child(self.registers()))
+                            .children(self.system().map(|s| panel().child(s)))
                             .child(panel().child(self.output())),
                     ),
             )
@@ -323,19 +386,26 @@ impl Render for Teach {
                 div()
                     .text_size(px(12.0))
                     .text_color(rgb(colours::DIM))
-                    .child(COLUMNS),
+                    .child(if self.model.is_pc() {
+                        PC_COLUMNS
+                    } else {
+                        COLUMNS
+                    }),
             )
     }
 }
 
 struct Args {
     rate: f64,
+    /// The BIOS, to walk through the PC rather than a program.
+    bios: Option<String>,
     program: String,
     tail: String,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut rate = 8.0;
+    let mut bios = None;
     let mut i = 0;
     while let Some(a) = args.get(i).filter(|a| a.starts_with("--")) {
         let (name, value) = match a.split_once('=') {
@@ -354,9 +424,23 @@ fn parse(args: &[String]) -> Result<Args, String> {
                     .filter(|r| r.is_finite() && *r > 0.0)
                     .ok_or_else(|| format!("--rate {value}: give a number above 0"))?;
             }
+            "--bios" => bios = Some(value),
             _ => return Err(format!("unknown option {name}")),
         }
         i += 1;
+    }
+    if bios.is_some() {
+        if let Some(extra) = args.get(i) {
+            return Err(format!(
+                "unexpected argument {extra}: --bios walks through the PC"
+            ));
+        }
+        return Ok(Args {
+            rate,
+            bios,
+            program: String::new(),
+            tail: String::new(),
+        });
     }
     let (program, rest) = args[i..].split_first().ok_or("no program given")?;
     let tail = if rest.is_empty() {
@@ -366,6 +450,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     };
     Ok(Args {
         rate,
+        bios: None,
         program: program.clone(),
         tail,
     })
@@ -382,12 +467,17 @@ fn main() -> ExitCode {
         };
     }
     let loaded = parse(&args).and_then(|a| {
+        if let Some(path) = &a.bios {
+            let bios = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let pc = Pc::new(&Config::new(bios)).map_err(|e| e.to_string())?;
+            return Ok((Model::pc(pc), a.rate, "the PC".to_string()));
+        }
         let bytes = std::fs::read(&a.program).map_err(|e| format!("{}: {e}", a.program))?;
         let dos = Dos::load_com(&bytes, a.tail.as_bytes(), BufferConsole::default())
             .map_err(|e| e.to_string())?;
-        Ok((dos, a.rate, a.program))
+        Ok((Model::new(dos), a.rate, a.program))
     });
-    let (dos, rate, program) = match loaded {
+    let (model, rate, program) = match loaded {
         Ok(x) => x,
         Err(e) => {
             eprintln!("rusty86-gui: {e}");
@@ -405,10 +495,12 @@ fn main() -> ExitCode {
             KeyBinding::new("shift-b", PrevBus, None),
             KeyBinding::new("i", NextInstruction, None),
             KeyBinding::new("shift-i", PrevInstruction, None),
+            KeyBinding::new("n", NextInterrupt, None),
+            KeyBinding::new("o", NextIo, None),
             KeyBinding::new("space", TogglePlay, None),
             KeyBinding::new("q", Quit, None),
         ]);
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1400.0), px(780.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -418,7 +510,7 @@ fn main() -> ExitCode {
                 }),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Teach::new(Model::new(dos), rate, window, cx)),
+            move |window, cx| cx.new(|cx| Teach::new(model, rate, window, cx)),
         )
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
@@ -446,5 +538,12 @@ mod tests {
         assert!(parse(&strings(&["--rate", "0", "x.com"])).is_err());
         assert!(parse(&strings(&["--speed", "2", "x.com"])).is_err());
         assert!(parse(&strings(&["--rate", "2"])).is_err());
+    }
+
+    #[test]
+    fn bios_walks_the_pc_and_takes_no_program() {
+        let a = parse(&strings(&["--bios", "glabios.rom"])).unwrap();
+        assert_eq!(a.bios.as_deref(), Some("glabios.rom"));
+        assert!(parse(&strings(&["--bios", "glabios.rom", "x.com"])).is_err());
     }
 }
