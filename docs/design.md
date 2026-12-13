@@ -179,6 +179,19 @@ registers before and after the instruction with the changed ones marked, and
 the program's output. All it keeps beyond the session is whether it is
 playing.
 
+With the whole PC (`--bios`), the board records a `Signals` for every CPU
+clock while asked (`Board::record_signals`): the PIC's inputs, waiting,
+in-service and mask bits and INTR, the timer's outputs and whether it
+counted, a refresh or floppy DMA transfer, the speaker, and the CGA beam's
+position and status bits. The session keeps them beside the CPU's clocks, one
+for each, so the bus cycles and the rest of the board read as one timeline:
+an IRQ 0 from the timer raising INTR, the two INTA cycles, the PIC moving the
+request to in service, a refresh read taking its turn. Two more steps search
+forward through as many as a million instructions: the next interrupt
+acknowledge and the next I/O cycle. Going back by either is the same as going
+back an instruction. The window adds a panel that says the board's state on
+the clock on show in words, and shows the PC's screen as text.
+
 ## Tests
 
 | Test | What it checks |

@@ -24,7 +24,10 @@ It is heading for two things:
   tests of what runs and where execution resumes. How many clocks an
   interrupt takes to be accepted is not yet checked against a real chip.
 - **Teaching mode.** Steps forwards and back by clock, bus cycle, microcode
-  line or instruction, in the terminal or in a window.
+  line or instruction, in the terminal or in a window. It walks through a
+  program on its own or the whole PC from power on; in the PC each clock also
+  shows the interrupt controller, timer, DMA, speaker and CGA beam, and it can
+  jump to the next interrupt or I/O cycle.
 - **The PC.** An IBM XT-style board around the CPU: interrupt controller,
   timer, DMA controller, keyboard and switches, CGA card and floppy
   controller with disk images. With the open-source GLaBIOS it passes every
@@ -37,7 +40,8 @@ It is heading for two things:
   --wav OUT` writes them to a file); the window does not play them yet. The
   window can save the whole PC's state and go back to it, kept in memory.
 - **Not yet:** a DOS boot checked end to end, sound from the window, save
-  states in files, and the fuller teaching views. See
+  states in files, guided walkthroughs and a web build of the teaching mode.
+  See
   [docs/workflow-proposal.md](docs/workflow-proposal.md) for the plan.
 
 ## Building
@@ -74,6 +78,9 @@ target/release/rusty86 debug program.com
 # Walk through it a clock, bus cycle, microcode line or instruction at a
 # time, forwards and back.
 target/release/rusty86 teach program.com
+# The same for the whole PC from power on: n jumps to the next interrupt,
+# io to the next I/O cycle.
+target/release/rusty86 teach --bios roms/GLABIOS_0.4.2_8T.ROM
 
 # Power on the PC with a BIOS ROM and print its screen after S seconds of
 # emulated time.
@@ -84,7 +91,8 @@ target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 8 --wav beep.wav
 
 # The PC in a window. Keys go to the PC; the buttons set the speed, pause,
-# power cycle it, and save and load its state. --writable saves what the PC writes back to the image.
+# power cycle it, and save and load its state. --writable saves what the PC
+# writes back to the image.
 target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img --writable --speed 2
 
@@ -96,6 +104,8 @@ target/release/rusty86 disasm program.com
 # plays at --rate clocks a second.
 target/release/rusty86-gui program.com
 target/release/rusty86-gui --rate 20 program.com
+# The whole PC, with N for the next interrupt and O for the next I/O cycle.
+target/release/rusty86-gui --bios roms/GLABIOS_0.4.2_8T.ROM
 ```
 
 The DOS stand-in answers INT 20h and INT 21h functions 00h, 01h, 02h, 06h,
