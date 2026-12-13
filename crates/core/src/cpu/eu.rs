@@ -35,6 +35,8 @@ pub(super) struct EuState {
     pub next_op: Option<u8>,
     /// Microcode address of the line on the current clock (for display).
     pub mc: u16,
+    /// An NMI edge has arrived and has not been taken yet.
+    pub nmi: bool,
 }
 
 /// A decoded mod-reg-r/m byte, with its effective address if it names memory.
@@ -79,7 +81,7 @@ impl<B: Bus> Cpu<B> {
         self.eu.seg_override = None;
         self.eu.rep = None;
         self.eu.lock = false;
-        let was_inhibited = std::mem::take(&mut self.eu.inhibit);
+        self.eu.inhibit = false;
 
         let mut op = self.fetch_first();
         loop {
@@ -108,11 +110,14 @@ impl<B: Bus> Cpu<B> {
         if self.eu.halted {
             return StepResult::Halted;
         }
-        if !was_inhibited && !self.eu.inhibit {
-            if trap {
-                self.interrupt(1);
+        // A waiting NMI or INTR comes before the single-step trap, which
+        // the chip blocks while either is pending (Shirriff, "Reverse-
+        // engineering the interrupt circuitry in the Intel 8086").
+        if !self.eu.inhibit {
+            if self.service_interrupts() {
                 self.rni(0);
-            } else if self.service_interrupts() {
+            } else if trap {
+                self.interrupt(1);
                 self.rni(0);
             }
         }
@@ -132,25 +137,30 @@ impl<B: Bus> Cpu<B> {
         self.eu.next_op.take().unwrap()
     }
 
-    fn interrupt_pending(&self) -> bool {
-        self.bus.intr() && self.flag(flag::IF)
+    /// Whether an NMI, or an INTR with IF set, is waiting: the microcode's
+    /// INT condition. An NMI edge is latched until it is taken.
+    pub(super) fn interrupt_pending(&mut self) -> bool {
+        if self.bus.take_nmi() {
+            self.eu.nmi = true;
+        }
+        self.eu.nmi || (self.bus.intr() && self.flag(flag::IF))
     }
 
     /// Take an NMI or INTR if one is waiting. Returns whether it did.
     fn service_interrupts(&mut self) -> bool {
-        if self.bus.take_nmi() {
+        if !self.interrupt_pending() {
+            return false;
+        }
+        if std::mem::take(&mut self.eu.nmi) {
             self.interrupt(2);
-            true
-        } else if self.interrupt_pending() {
+        } else {
             // Two INTA cycles; the vector comes on the second.
             self.line_bus(0x19a, BusKind::IntAck, None, 0, None, 0);
             self.line_susp(0x19b);
             let v = self.line_bus(0x19c, BusKind::IntAck, None, 0, None, 0) as u8;
             self.interrupt(v);
-            true
-        } else {
-            false
         }
+        true
     }
 
     // ---------------------------------------------------------------------

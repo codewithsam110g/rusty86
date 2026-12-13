@@ -8,6 +8,7 @@
 
 use super::Cpu;
 use super::alu::{AluOp, Width};
+use super::biu::BusKind;
 use super::eu::{ModRm, Rep};
 use crate::bus::Bus;
 use crate::regs::{Reg16, SegReg, flag::*};
@@ -279,12 +280,25 @@ impl<B: Bus> Cpu<B> {
                 self.pen();
                 self.far_call(lo | hi << 8, ip);
             }
-            // WAIT (0F8-0FF, 1EC): waits while the TEST pin is high.
+            // WAIT (0F8-0FF, 1EC). While TEST is high it loops; an
+            // interrupt arriving meanwhile backs IP up to the WAIT, so it
+            // runs again after the interrupt returns.
             0x9B => {
                 while self.bus.test_pin() {
                     self.line(0x0f8);
                     self.pen();
+                    let int = self.interrupt_pending();
                     self.line(0x0fb);
+                    if int {
+                        self.pen();
+                        self.line_susp(0x0fd);
+                        self.line_corr(0x0fe);
+                        let ip = self.ip();
+                        self.line(0x0ff);
+                        self.jump(ip.wrapping_sub(1));
+                        self.rni(0x1ec);
+                        return;
+                    }
                     self.line(0x0fc);
                     self.pen();
                 }
@@ -673,10 +687,14 @@ impl<B: Bus> Cpu<B> {
                 let v = self.get_reg(0, w);
                 self.io_wr_rni(0x0b9, port, w, v);
             }
-            // HLT: the loader stops.
+            // HLT has no microcode. Prefetching stops, a bus cycle under way
+            // finishes, and the bus unit runs a halt cycle: ALE with status
+            // 011 and no data strobe, as the data sheet gives it. The clocks
+            // around it are not in the SingleStepTests captures.
             0xF4 => {
+                self.line_susp(0);
+                self.line_bus(0, BusKind::Halt, None, 0, None, 0);
                 self.eu.halted = true;
-                self.tick();
             }
             0xF6 | 0xF7 => self.group3(op),
             // FE/FF: INC, DEC, CALL, JMP, PUSH
@@ -1060,6 +1078,21 @@ impl<B: Bus> Cpu<B> {
         }
     }
 
+    /// RPTI (118-11B): an interrupt is waiting in the middle of a repeated
+    /// string instruction. CX keeps the count so far, and IP goes back two
+    /// bytes, to the prefix just before the opcode, so the instruction
+    /// carries on after the interrupt returns. With two prefixes only the
+    /// second is run again, as on the real chip.
+    fn rpti(&mut self) {
+        self.pen();
+        self.line_susp(0x118);
+        self.line_corr(0x119);
+        let ip = self.ip();
+        self.line(0x11a);
+        self.jump(ip.wrapping_sub(2));
+        self.rni(0x11b);
+    }
+
     fn string_op(&mut self, op: u8) {
         let w = Width::from_w(op);
         let step: u16 = match (w, self.flag(DF)) {
@@ -1089,7 +1122,12 @@ impl<B: Bus> Cpu<B> {
                         return;
                     }
                     self.regs.cx = self.regs.cx.wrapping_sub(1);
+                    let int = self.interrupt_pending();
                     self.line(0x11f);
+                    if int {
+                        self.rpti();
+                        return;
+                    }
                     self.line(0x1f0);
                     if self.regs.cx == 0 {
                         self.rni(0x1f1);
@@ -1132,7 +1170,12 @@ impl<B: Bus> Cpu<B> {
                         self.pen();
                     }
                     self.regs.cx = self.regs.cx.wrapping_sub(1);
+                    let int = self.interrupt_pending();
                     self.line(0x131);
+                    if int {
+                        self.rpti();
+                        return;
+                    }
                     self.line(0x132);
                     if self.regs.cx == 0 {
                         self.rni(0x133);
@@ -1183,7 +1226,12 @@ impl<B: Bus> Cpu<B> {
                         return;
                     }
                     self.line(0x129);
+                    let int = self.interrupt_pending();
                     self.line(0x12a);
+                    if int {
+                        self.rpti();
+                        return;
+                    }
                     if self.regs.cx == 0 {
                         self.line(0x12b);
                         self.rni(0x1f4);
