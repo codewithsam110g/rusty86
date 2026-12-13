@@ -4245,6 +4245,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "image",
  "rusty86-core",
  "rusty86-dos",
  "rusty86-machine",

@@ -6,14 +6,15 @@
 
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent,
-    SharedString, Stateful, Task, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    RenderImage, SharedString, Stateful, Task, Window, WindowBounds, WindowOptions, div, img,
+    prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use rusty86_gui::{keys, screen};
-use rusty86_machine::cga::FRAME_CLOCKS;
+use rusty86_gui::{keys, picture, screen};
+use rusty86_machine::cga::{FRAME_CLOCKS, GraphicsScreen, PALETTE};
 use rusty86_machine::{CPU_HZ, Config, Pc};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -77,6 +78,9 @@ struct PcWindow {
     last_save: Instant,
     last_redraw: Instant,
     message: Option<String>,
+    /// The last graphics screen drawn and its image, kept while the screen
+    /// does not change.
+    picture: Option<(GraphicsScreen, Arc<RenderImage>)>,
     _ticker: Task<()>,
 }
 
@@ -112,6 +116,7 @@ impl PcWindow {
             last_save: now,
             last_redraw: now,
             message: None,
+            picture: None,
             _ticker: ticker,
         }
     }
@@ -273,20 +278,56 @@ impl PcWindow {
     }
 }
 
+impl PcWindow {
+    /// The graphics screen's border colour and its image, made again only
+    /// when the screen has changed. The old image is let go, so the window
+    /// does not keep one for every frame.
+    fn picture(&mut self, window: &mut Window) -> (u8, Arc<RenderImage>) {
+        let g = self.pc.board().cga.graphics_screen();
+        let border = if g.enabled { g.border } else { 0 };
+        if let Some((last, image)) = &self.picture
+            && *last == g
+        {
+            return (border, image.clone());
+        }
+        self.drop_picture(window);
+        let (w, h, bytes) = picture::bgra(&g);
+        let buffer = image::RgbaImage::from_raw(w as u32, h as u32, bytes)
+            .expect("the picture is width x height x 4 bytes");
+        let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+        self.picture = Some((g, image.clone()));
+        (border, image)
+    }
+
+    fn drop_picture(&mut self, window: &mut Window) {
+        if let Some((_, image)) = self.picture.take() {
+            window.drop_image(image).ok();
+        }
+    }
+}
+
 impl Render for PcWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cga = &self.pc.board().cga;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.pc.board().clocks / FRAME_CLOCKS;
-        let display = if cga.graphics() {
+        let display = if self.pc.board().cga.graphics() {
+            let (border, image) = self.picture(window);
             div()
-                .p_4()
-                .text_color(rgb(colours::DIM))
-                .child("The PC is in a CGA graphics mode, which this window cannot draw yet.")
+                .bg(rgb(PALETTE[border as usize]))
+                .p_2()
+                .self_start()
+                .child(
+                    img(image)
+                        .w(px(picture::WIDTH as f32))
+                        .h(px(picture::HEIGHT as f32)),
+                )
         } else {
+            self.drop_picture(window);
+            let cga = &self.pc.board().cga;
             let rows = screen::rows(&cga.text_screen(), frame);
             div()
                 .bg(rgb(0))
                 .p_2()
+                .self_start()
                 .font_family(MONO)
                 .text_size(px(FONT_SIZE))
                 .line_height(px(CELL_HEIGHT))

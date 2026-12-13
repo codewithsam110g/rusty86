@@ -202,3 +202,16 @@ rate; both blink phases come from the emulated frame count. `keys.rs` maps
 keys to scan code set 1, and shift, control and alt, which the window
 reports as a set, to their own make and break codes. A writable disk is
 saved back to its file about once a second after the PC writes to it.
+
+In a graphics mode the card's picture comes from `Cga::graphics_screen`,
+which walks the 6845's character rows as the card does: two bytes for each
+character address, with the scan line's lowest bit picking the upper 8 KB.
+640x200 shows black and the colour register's colour; 320x200 shows the
+background colour for 0 and one of three palettes (green, red and brown;
+cyan, magenta and white; or cyan, red and white with the mode register's
+black-and-white bit), with the colour register's bit 4 for intensity.
+`picture.rs` scales it to 640x400 by whole pixels and the window draws it as
+one image inside a border of the background colour, made again only when
+the screen changes and letting go of the old one so the window does not keep
+an image for every frame. Composite colour (the artefact colours of 640x200
+on a TV) is not drawn.

@@ -2,4 +2,5 @@
 //! screen is laid out for drawing, and how keys become XT scan codes.
 
 pub mod keys;
+pub mod picture;
 pub mod screen;

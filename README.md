@@ -30,9 +30,10 @@ It is heading for two things:
   controller with disk images. With the open-source GLaBIOS it passes every
   power-on self test and boots from a floppy image.
 - **The PC in a window.** `rusty86-pc` shows the CGA text screen with its
-  colours, blinking and cursor, takes keys as the XT keyboard sends them, and
+  colours, blinking and cursor, and the 320x200 and 640x200 graphics modes
+  with their palettes; it takes keys as the XT keyboard sends them, and
   runs in real time or at a multiple of it.
-- **Not yet:** a DOS boot checked end to end, graphics modes, sound, and the
+- **Not yet:** a DOS boot checked end to end, sound, save states, and the
   fuller teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
   plan.
 
