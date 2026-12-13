@@ -52,6 +52,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty86-dos"
+version = "0.1.0"
+dependencies = [
+ "rusty86-core",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

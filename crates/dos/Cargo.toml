@@ -1,0 +1,10 @@
+[package]
+name = "rusty86-dos"
+description = "A small DOS stand-in for running .COM programs on rusty86"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusty86-core = { path = "../core" }
