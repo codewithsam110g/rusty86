@@ -87,11 +87,12 @@ pub fn clock_row(n: usize, c: &Clock) -> String {
 
 /// Column headings for [`signals_columns`], which follow the clock's own
 /// columns in the PC.
-pub const SIGNALS_HEADER: &str = "| irr isr int  pit dma spk  beam";
+pub const SIGNALS_HEADER: &str = "| irr isr int  pit dma rdy spk  beam";
 
 /// The rest of the PC on one clock: the interrupt controller's waiting and
 /// in-service bits and its INTR output, the timer's three outputs (1 high),
-/// DMA (R a refresh read, F a floppy byte), the speaker, and the CGA beam's
+/// DMA (R a refresh read, F a floppy byte, H holding the bus), READY (w
+/// while low, so the CPU waits), the speaker, and the CGA beam's
 /// line and dot (with v in vertical retrace and o outside the picture).
 pub fn signals_columns(s: &Signals) -> String {
     let pit: String = s.pit.iter().map(|&o| if o { '1' } else { '0' }).collect();
@@ -99,6 +100,8 @@ pub fn signals_columns(s: &Signals) -> String {
         "R"
     } else if s.floppy_dma {
         "F"
+    } else if s.dma_holds_bus {
+        "H"
     } else {
         "."
     };
@@ -110,10 +113,11 @@ pub fn signals_columns(s: &Signals) -> String {
         " "
     };
     format!(
-        "| {:02X}  {:02X}  {:<3}  {pit} {dma:<3} {:<3}  {:>3}:{:<3} {beam_mark}",
+        "| {:02X}  {:02X}  {:<3}  {pit} {dma:<3} {:<3} {:<3}  {:>3}:{:<3} {beam_mark}",
         s.irr,
         s.isr,
         if s.intr { "INT" } else { "" },
+        if s.ready { "." } else { "w" },
         if s.speaker { "*" } else { "." },
         s.beam.0,
         s.beam.1,

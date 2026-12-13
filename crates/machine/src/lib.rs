@@ -6,8 +6,12 @@
 //! reads the keyboard and the configuration switches. Timer 1 asks DMA
 //! channel 0 for a refresh cycle every 15 µs, as on the real board.
 //!
-//! Not yet modelled: the bus cycles refresh takes from the CPU, the floppy
-//! and hard disk controllers, and sound output.
+//! Each DMA transfer takes the bus from the CPU the way the XT's wait-state
+//! logic does (see [`DmaCycle`]): the CPU loses at least six clocks to a
+//! bus cycle that runs into one.
+//!
+//! Not yet modelled: the hard disk controller, and the LOCK prefix holding
+//! DMA off (the core does not drive LOCK yet).
 
 pub mod cga;
 pub mod dma;
@@ -17,7 +21,7 @@ pub mod pit;
 pub mod ppi;
 pub mod speaker;
 
-use rusty86_core::{Bus, Cpu, StepResult};
+use rusty86_core::{Bus, Cpu, StepResult, TState};
 
 /// The CPU clock: 14.31818 MHz divided by 3.
 pub const CPU_HZ: f64 = 14_318_180.0 / 3.0;
@@ -96,7 +100,46 @@ pub struct Board {
     /// Each clock's signals, while recording.
     signals: Option<Vec<Signals>>,
     floppy_moved: bool,
+    /// A refresh request from timer 1 that DMA has not served yet.
+    refresh_request: bool,
+    /// Where DMA is in taking the bus.
+    pub dma_cycle: DmaCycle,
+    /// The CPU's T-state on this clock and the next, from [`Bus::cpu_bus`].
+    cpu_now: TState,
+    cpu_next: TState,
+    /// The clocks on which the CPU's READY is low.
+    ready_low: std::ops::Range<u64>,
 }
+
+/// DMA taking the bus from the CPU, as the XT's wait-state logic does it.
+///
+/// A DMA request raises HRQ one clock later. The board passes HRQ on as
+/// HLDA only while the CPU's status lines are passive: on an idle bus, or
+/// in T3 or T4 with no cycle starting next. HLDA then rises one and a half
+/// clocks later, rounded here to two. The 8237 runs S1 to S4 from HLDA,
+/// moving the byte in S2 and S3. Two clocks after HLDA the logic pulls the
+/// CPU's READY low for five clocks, and the 8284 lets it rise one clock
+/// late, so a CPU bus cycle that reaches T3 in those six clocks waits.
+///
+/// Source for the timings: "Exploring DMA on the IBM PC", the MartyPC
+/// blog (May 2023), from logic analyser traces of a 5160. The 5150's board
+/// is stricter and grants HLDA only on an idle bus; this models the 5160.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DmaCycle {
+    #[default]
+    Idle,
+    /// HRQ is high from this clock, waiting for the CPU's bus to be free.
+    Requested { channel: u8, hrq: u64 },
+    /// HLDA rose at this clock; DMA owns the bus.
+    Granted { channel: u8, hlda: u64 },
+}
+
+/// Clocks from HLDA to the transfer (S3), to the end of S4, and the clocks
+/// READY is low for, starting two after HLDA.
+const DMA_MOVE: u64 = 2;
+const DMA_END: u64 = 4;
+const NOT_READY_FROM: u64 = 2;
+const NOT_READY_FOR: u64 = 6;
 
 impl Board {
     pub fn new(config: &Config) -> Result<Self, ConfigError> {
@@ -124,6 +167,11 @@ impl Board {
             refreshes: 0,
             signals: None,
             floppy_moved: false,
+            refresh_request: false,
+            dma_cycle: DmaCycle::Idle,
+            cpu_now: TState::Ti,
+            cpu_next: TState::Ti,
+            ready_low: 0..0,
         })
     }
 
@@ -158,12 +206,75 @@ impl Board {
         self.pit.tick();
         self.pic.set_line(0, self.pit.counters[0].out());
         let refresh = self.pit.counters[1].out();
-        if refresh && !self.refresh_line && self.dma.ready(0) {
-            // A refresh is a memory read nobody keeps.
-            self.dma.transfer(0);
-            self.refreshes += 1;
+        if refresh && !self.refresh_line {
+            self.refresh_request = true;
         }
         self.refresh_line = refresh;
+    }
+
+    /// Whether the CPU's status lines are passive on this clock, so the
+    /// board may grant the bus to DMA.
+    fn cpu_bus_free(&self) -> bool {
+        matches!(
+            self.cpu_now,
+            TState::Ti | TState::T3 | TState::Tw | TState::T4
+        ) && self.cpu_next != TState::T1
+    }
+
+    /// Move DMA on by one clock.
+    fn dma_clock(&mut self) {
+        let now = self.clocks;
+        match self.dma_cycle {
+            DmaCycle::Idle => {
+                // Channel 0 has the highest priority.
+                let channel = if self.refresh_request && self.dma.ready(0) {
+                    Some(0)
+                } else if self.fdc.drq() && self.dma.ready(2) {
+                    Some(2)
+                } else {
+                    None
+                };
+                if let Some(channel) = channel {
+                    self.dma_cycle = DmaCycle::Requested {
+                        channel,
+                        hrq: now + 1,
+                    };
+                }
+            }
+            DmaCycle::Requested { channel, hrq } => {
+                if now >= hrq && self.cpu_bus_free() {
+                    let hlda = now + 2;
+                    self.dma_cycle = DmaCycle::Granted { channel, hlda };
+                    let from = hlda + NOT_READY_FROM;
+                    self.ready_low = from..from + NOT_READY_FOR;
+                }
+            }
+            DmaCycle::Granted { channel, hlda } => {
+                if now == hlda + DMA_MOVE {
+                    if channel == 0 {
+                        // A refresh is a memory read nobody keeps.
+                        self.dma.transfer(0);
+                        self.refreshes += 1;
+                        self.refresh_request = false;
+                    } else {
+                        self.floppy_dma();
+                    }
+                }
+                if now >= hlda + DMA_END {
+                    self.dma_cycle = DmaCycle::Idle;
+                }
+            }
+        }
+    }
+
+    /// The CPU's READY line on clock `n`.
+    fn ready_on(&self, n: u64) -> bool {
+        !self.ready_low.contains(&n)
+    }
+
+    /// Whether DMA owns the bus on clock `n`.
+    fn dma_holds(&self, n: u64) -> bool {
+        matches!(self.dma_cycle, DmaCycle::Granted { hlda, .. } if (hlda..=hlda + DMA_END).contains(&n))
     }
 
     /// A DMA transfer on channel 2 for the floppy controller.
@@ -256,6 +367,16 @@ impl Bus for Board {
         }
     }
 
+    fn ready(&mut self) -> bool {
+        // This is asked during the clock the board will count next.
+        self.ready_on(self.clocks + 1)
+    }
+
+    fn cpu_bus(&mut self, now: TState, next: TState) {
+        self.cpu_now = now;
+        self.cpu_next = next;
+    }
+
     fn clock(&mut self) {
         self.clocks += 1;
         let refreshes = self.refreshes;
@@ -267,9 +388,7 @@ impl Bus for Board {
         self.ppi.clock(self.clocks);
         self.pic.set_line(1, self.ppi.irq());
         self.fdc.clock(self.clocks);
-        if self.fdc.drq() && self.dma.ready(2) {
-            self.floppy_dma();
-        }
+        self.dma_clock();
         self.pic.set_line(6, self.fdc.irq());
         let speaker = self.ppi.speaker_data() && self.pit.counters[2].out();
         self.speaker.clock(speaker);
@@ -285,6 +404,8 @@ impl Bus for Board {
                 pit_tick,
                 refresh: self.refreshes != refreshes,
                 floppy_dma: self.floppy_moved,
+                dma_holds_bus: self.dma_holds(self.clocks),
+                ready: self.ready_on(self.clocks),
                 speaker,
                 beam: cga::Cga::beam(self.clocks),
                 outside_picture: self.cga.status(self.clocks) & 0x01 != 0,
@@ -318,6 +439,10 @@ pub struct Signals {
     pub refresh: bool,
     /// DMA channel 2 moved a byte for the floppy controller on this clock.
     pub floppy_dma: bool,
+    /// DMA owns the bus (HLDA high).
+    pub dma_holds_bus: bool,
+    /// The CPU's READY line; low while DMA has the bus.
+    pub ready: bool,
     /// The speaker cone is pushed out.
     pub speaker: bool,
     /// The CGA beam's scan line and dot, and its status register bits:
@@ -495,11 +620,64 @@ mod tests {
         b.dma.write(0x0A, 0x00);
         b.pit.write(3, 0x54);
         b.pit.write(1, 18);
-        for _ in 0..4 * 18 * 10 + 8 {
+        // Each request is served a few clocks later, when DMA gets the bus.
+        for _ in 0..4 * 18 * 10 + 12 {
             b.clock();
         }
         // Setting mode 2 raises OUT1, which counts as the first request.
         assert_eq!(b.refreshes, 11);
+    }
+
+    /// A ROM that starts refresh every 76 clocks (or leaves channel 0
+    /// masked) and then counts in BX for ever.
+    fn counting_rom(refresh: bool) -> Vec<u8> {
+        let mut r = vec![0xFF; 0x800];
+        let mask = if refresh { 0x00 } else { 0x04 };
+        let code = [
+            0xB0, 0x58, 0xE6, 0x0B, // channel 0: single, auto-init, read
+            0xB0, 0xFF, 0xE6, 0x01, 0xE6, 0x01, // count FFFFh
+            0xB0, mask, 0xE6, 0x0A, // mask channel 0 or not
+            0xB0, 0x54, 0xE6, 0x43, // timer 1: mode 2
+            0xB0, 0x13, 0xE6, 0x41, // count 19: not in step with the loop
+            0x43, 0xEB, 0xFD, // l: inc bx; jmp l
+        ];
+        r[..code.len()].copy_from_slice(&code);
+        r[0x7F0..0x7F5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x80, 0xFF]);
+        r
+    }
+
+    #[test]
+    fn refresh_takes_bus_clocks_from_the_cpu() {
+        let run = |refresh: bool| {
+            let mut pc = Pc::new(&Config::new(counting_rom(refresh))).unwrap();
+            pc.run_for(1000);
+            pc.cpu.bus.record_signals(true);
+            pc.cpu.record_clocks(true);
+            let start = pc.cpu.registers().bx;
+            pc.run_for(76 * 200);
+            let counted = pc.cpu.registers().bx.wrapping_sub(start);
+            (counted, pc.cpu.take_clocks(), pc.cpu.bus.take_signals())
+        };
+        let (fast, _, _) = run(false);
+        let (slow, clocks, signals) = run(true);
+        assert_eq!(clocks.len(), signals.len());
+
+        // About 200 refreshes, each holding READY low for six clocks.
+        let refreshes = signals.iter().filter(|s| s.refresh).count();
+        assert!((199..=202).contains(&refreshes), "{refreshes} refreshes");
+        let low = signals.iter().filter(|s| !s.ready).count();
+        assert_eq!(low, refreshes * 6);
+        // The CPU waits only while READY is low, or on the clock after it
+        // rises, and no wait comes from anything else.
+        for (i, c) in clocks.iter().enumerate() {
+            if c.t == rusty86_core::TState::Tw {
+                assert!(!signals[i - 1].ready, "Tw at {i} with READY high");
+            }
+        }
+        // The loop is always fetching, so nearly every refresh costs the
+        // CPU several clocks: it counts noticeably less.
+        let lost = 1.0 - slow as f64 / fast as f64;
+        assert!((0.03..0.12).contains(&lost), "lost {lost:.3}");
     }
 
     #[test]

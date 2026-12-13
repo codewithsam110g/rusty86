@@ -217,8 +217,18 @@ pub fn describe(s: &Signals) -> Vec<String> {
                 "a refresh read on channel 0"
             } else if s.floppy_dma {
                 "a floppy byte on channel 2"
+            } else if s.dma_holds_bus {
+                "holding the bus"
             } else {
                 "idle"
+            }
+        ),
+        format!(
+            "CPU READY: {}",
+            if s.ready {
+                "high"
+            } else {
+                "low, so a bus cycle in T3 waits"
             }
         ),
         format!("Speaker: {}", if s.speaker { "out" } else { "in" }),
@@ -335,11 +345,12 @@ mod tests {
         );
         let s = m.signals().unwrap();
         let words = describe(&s);
+        assert!(words[4].starts_with("CPU READY: "), "{}", words[4]);
         assert_eq!(words[0], format!("Clock {} since power on", s.clock));
         assert!(
-            words[5].starts_with("CGA beam: line 0, dot "),
+            words[6].starts_with("CGA beam: line 0, dot "),
             "{}",
-            words[5]
+            words[6]
         );
         m.step(Unit::Instruction, false);
         assert_eq!(m.output(), "");

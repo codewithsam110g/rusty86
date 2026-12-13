@@ -30,7 +30,8 @@ It is heading for two things:
   jump to the next interrupt or I/O cycle.
 - **The PC.** An IBM XT-style board around the CPU: interrupt controller,
   timer, DMA controller, keyboard and switches, CGA card and floppy
-  controller with disk images. With the open-source GLaBIOS it passes every
+  controller with disk images. Refresh and floppy DMA take the bus from the
+  CPU with the XT's wait states. With the open-source GLaBIOS it passes every
   power-on self test and boots from a floppy image.
 - **The PC in a window.** `rusty86-pc` shows the CGA text screen with its
   colours, blinking and cursor, and the 320x200 and 640x200 graphics modes

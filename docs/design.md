@@ -99,8 +99,8 @@ until an NMI or an enabled INTR arrives.
 ## What the CPU is plugged into (`bus.rs`)
 
 The `Bus` trait is the whole outside world: memory and I/O reads and writes,
-wait states, the INTR, NMI and TEST pins, the vector byte for INTA, and a
-clock callback. Reads and writes happen at the clock where data moves on the
+wait states, the READY line, the INTR, NMI and TEST pins, the vector byte for
+INTA, and a clock callback that is told the BIU's T-state first. Reads and writes happen at the clock where data moves on the
 real bus. `FlatMemory` is 1 MiB of RAM and nothing else, for tests and bare
 programs. The PC (`crates/machine`) is another implementation of `Bus`.
 
@@ -140,8 +140,17 @@ not take in time is an overrun. A drive with its motor off or no disk sends
 no index pulses, so a command on it never ends and the BIOS's timeout
 handles it, as on the real machine.
 
-Not modelled yet: the clocks the refresh and floppy DMA cycles take from the
-CPU, the speaker's sound, and anything the CGA card draws.
+DMA takes the bus from the CPU as the XT's wait-state logic does. A request
+on channel 0 (refresh) or 2 (floppy) raises HRQ a clock later. The board
+grants HLDA only while the CPU's status lines are passive: an idle bus, or
+T3 or T4 with no cycle starting next. HLDA follows one and a half clocks
+later (two here, in whole clocks), the 8237 moves the byte two clocks after
+that, and READY to the CPU is low for six clocks from then, so any bus cycle
+that reaches T3 in that time waits in Tw. Refresh every 72 clocks then costs
+a busy CPU about four clocks in a hundred. The timings come from logic
+analyser traces of a 5160 published on the MartyPC blog ("Exploring DMA on
+the IBM PC", May 2023); the 5150, which grants HLDA only on an idle bus, and
+LOCK holding DMA off are not modelled.
 `Pc` wraps a `Cpu<Board>` with a way to run for a number of clocks, press
 keys and read the text screen.
 
@@ -182,7 +191,8 @@ playing.
 With the whole PC (`--bios`), the board records a `Signals` for every CPU
 clock while asked (`Board::record_signals`): the PIC's inputs, waiting,
 in-service and mask bits and INTR, the timer's outputs and whether it
-counted, a refresh or floppy DMA transfer, the speaker, and the CGA beam's
+counted, a refresh or floppy DMA transfer, DMA holding the bus and the
+CPU's READY line, the speaker, and the CGA beam's
 position and status bits. The session keeps them beside the CPU's clocks, one
 for each, so the bus cycles and the rest of the board read as one timeline:
 an IRQ 0 from the timer raising INTR, the two INTA cycles, the PIC moving the
