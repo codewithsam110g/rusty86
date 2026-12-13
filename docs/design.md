@@ -151,6 +151,13 @@ a busy CPU about four clocks in a hundred. The timings come from logic
 analyser traces of a 5160 published on the MartyPC blog ("Exploring DMA on
 the IBM PC", May 2023); the 5150, which grants HLDA only on an idle bus, and
 LOCK holding DMA off are not modelled.
+
+The CGA card makes the CPU wait for its own memory cycle. It holds READY low
+from the read or write command until its 16-dot character cycle comes round,
+so each access to B8000h–BFFFFh waits 3 to 8 clocks, 5.8 on average, by
+where in that cycle its T2 lands (the table is in `Cga::wait_states`, from
+the same blog's "Exploring CGA Wait States", May 2023). The snow that CPU
+accesses leave on the screen in 80-column text mode is not drawn.
 `Pc` wraps a `Cpu<Board>` with a way to run for a number of clocks, press
 keys and read the text screen.
 

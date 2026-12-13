@@ -8,7 +8,8 @@
 //!
 //! Each DMA transfer takes the bus from the CPU the way the XT's wait-state
 //! logic does (see [`DmaCycle`]): the CPU loses at least six clocks to a
-//! bus cycle that runs into one.
+//! bus cycle that runs into one. CGA memory adds 3 to 8 wait states to
+//! every CPU access (see [`cga::Cga::wait_states`]).
 //!
 //! Not yet modelled: the hard disk controller, and the LOCK prefix holding
 //! DMA off (the core does not drive LOCK yet).
@@ -367,6 +368,15 @@ impl Bus for Board {
         }
     }
 
+    fn wait_states(&mut self, addr: u32, io: bool) -> u32 {
+        // Asked during the clock the board will count next.
+        if !io && (0xB8000..0xC0000).contains(&(addr & 0xF_FFFF)) {
+            cga::Cga::wait_states(self.clocks + 1)
+        } else {
+            0
+        }
+    }
+
     fn ready(&mut self) -> bool {
         // This is asked during the clock the board will count next.
         self.ready_on(self.clocks + 1)
@@ -678,6 +688,45 @@ mod tests {
         // CPU several clocks: it counts noticeably less.
         let lost = 1.0 - slow as f64 / fast as f64;
         assert!((0.03..0.12).contains(&lost), "lost {lost:.3}");
+    }
+
+    #[test]
+    fn cga_memory_accesses_wait_for_the_cards_character_cycle() {
+        let mut r = vec![0xFF; 0x800];
+        let code = [
+            0xB8, 0x00, 0xB8, // mov ax,0b800h
+            0x8E, 0xC0, // mov es,ax
+            0xAA, 0xEB, 0xFD, // l: stosb; jmp l
+        ];
+        r[..code.len()].copy_from_slice(&code);
+        r[0x7F0..0x7F5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x80, 0xFF]);
+        let mut pc = Pc::new(&Config::new(r)).unwrap();
+        pc.cpu.record_clocks(true);
+        pc.run_for(2000);
+        let clocks = pc.cpu.take_clocks();
+        let mut checked = 0;
+        let mut seen = std::collections::HashSet::new();
+        for (j, c) in clocks.iter().enumerate() {
+            if c.t != rusty86_core::TState::T2 || j + 1 >= clocks.len() {
+                continue;
+            }
+            let tw = clocks[j + 2..]
+                .iter()
+                .take_while(|k| k.t == rusty86_core::TState::Tw)
+                .count() as u32;
+            if (0xB8000..0xC0000).contains(&c.addr) {
+                // Record entry j is the board's clock j + 1.
+                let want = cga::Cga::wait_states(j as u64 + 1);
+                assert_eq!(tw, want, "write at clock {j}");
+                seen.insert(want);
+                checked += 1;
+            } else {
+                assert_eq!(tw, 0, "ROM fetch at clock {j}");
+            }
+        }
+        assert!(checked > 50, "{checked} video writes");
+        // A fixed loop lands on only a few places in the card's cycle.
+        assert!(seen.len() >= 2, "waits seen: {seen:?}");
     }
 
     #[test]

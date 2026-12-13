@@ -113,6 +113,28 @@ impl Cga {
     /// Where the beam is at CPU clock `now`: scan line (0 to 261) and dot
     /// (0 to 911) of the frame. The picture is lines 0 to 199 and dots 0 to
     /// 639; vertical retrace is lines 224 to 239.
+    /// Wait states for a CPU access to video memory whose read or write
+    /// command starts (T2) on clock `now`.
+    ///
+    /// The card holds I/O CH RDY low until its 16-dot character cycle
+    /// comes round: the access waits for the next rising edge of Q1 and
+    /// then of RAS. The dots to wait depend on where in that cycle the
+    /// access lands, and the CPU waits a third as many clocks, rounded up:
+    /// 3 at the least, 8 at the most and 5.8 on average. The CPU's clock is
+    /// three dots, so successive clocks land on every one of the 16 places.
+    /// Here dot 0 of the cycle is dot 0 of the beam; on a real PC the two
+    /// cycles keep whatever relation they had at power on.
+    ///
+    /// Source: "Exploring CGA Wait States", the MartyPC blog (May 2023),
+    /// from logic analyser traces of a 5150 with a CGA.
+    pub fn wait_states(now: u64) -> u32 {
+        const DOTS_TO_WAIT: [u64; 16] = [
+            14, 13, 12, 11, 10, 9, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15,
+        ];
+        let place = (now * DOTS_PER_CLOCK) % 16;
+        DOTS_TO_WAIT[place as usize].div_ceil(DOTS_PER_CLOCK) as u32
+    }
+
     pub fn beam(now: u64) -> (u16, u16) {
         let dot = (now * DOTS_PER_CLOCK) % (DOTS_PER_LINE * LINES);
         ((dot / DOTS_PER_LINE) as u16, (dot % DOTS_PER_LINE) as u16)
@@ -302,6 +324,15 @@ mod tests {
         assert_eq!(t[1], "╔");
         assert_eq!(cp437(0xFF), '\u{a0}');
         assert_eq!(cp437(0xB0), '░');
+    }
+
+    #[test]
+    fn memory_waits_go_round_every_place_in_the_character_cycle() {
+        let waits: Vec<u32> = (0..16).map(Cga::wait_states).collect();
+        assert_eq!(waits.iter().sum::<u32>(), 93);
+        assert_eq!(*waits.iter().min().unwrap(), 3);
+        assert_eq!(*waits.iter().max().unwrap(), 8);
+        assert_eq!(Cga::wait_states(16), waits[0]);
     }
 
     #[test]
