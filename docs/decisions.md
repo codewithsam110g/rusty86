@@ -92,9 +92,23 @@ T-states inside `cycle()`. Instruction-level correctness (L1) comes first with a
 the same code is tuned to match the per-cycle traces (L2). There is no separate "fast functional" executor to
 keep in sync.
 
-The bus unit's timing model (fetch decisions, delays, aborts, queue policy) is **derived from MartyPC**
-(MIT, Daniel Balsom). The code is written for rusty86, but the model is his; `NOTICE` credits it and keeps
-MartyPC's licence notice.
+**Correction (2026-12-13):** an earlier version of this entry said the code was written for rusty86. That was
+wrong. The CPU core in `crates/core/src/cpu/` (decoder, bus unit, prefetch queue, executor, microcode
+routines) is **ported from MartyPC's `cpu_808x` (MIT licence, Copyright 2022-2026 Daniel Balsom)**: it is
+MartyPC's code, closely translated to rusty86's types, not a rewrite. Every ported file keeps MartyPC's
+copyright and MIT notice at the top, and `NOTICE` will repeat it. MIT allows this, provided the notice stays.
+
+This goes further than Q37, which allowed MartyPC to be studied and cited. It needs the owner's decision:
+
+| # | Topic | Options | Status |
+|---|---|---|---|
+| Q46 | Source of the CPU core | (a) keep the MartyPC port with its MIT notice; (b) replace it with rusty86's own code, using MartyPC only as a reference. | **open, needs owner** |
+
+rusty86's own changes on top of the port retune it from the 8088 to the 8086, checked against
+SingleStepTests 8086 v2: a 16-bit bus and 6-byte queue, no fetch-delay cancel on a queue read, an EU request
+preempting a prefetch address cycle at T0, suspend waiting for an in-flight prefetch address cycle, and
+per-instruction clock changes (ALU r/m,imm write-back, LOOP/LOOPE/LOOPNE, INT, INT nn, far CALL). Each change
+is marked in the code. MartyPC's microcode listing tables (reenigne's ROM listing) were not copied.
 
 ## 2026-12-13: commits
 
