@@ -1,0 +1,18 @@
+rusty86
+Copyright (c) 2025 the rusty86 authors
+
+Licensed under either of the Apache License, Version 2.0 (LICENSE-APACHE) or
+the MIT licence (LICENSE-MIT), at your option.
+
+rusty86 contains no code or data from the works below. They are the
+references its behaviour is checked against or was worked out from:
+
+- Intel, "The 8086 Family User's Manual" (1979) and the 8086 data sheet.
+- SingleStepTests 8086 (https://github.com/SingleStepTests/8086): per-clock
+  captures from a real 8086, used as test data. It is downloaded by
+  scripts/fetch-singlesteptests.sh and is not part of this repository.
+- Andrew Jenner (reenigne), disassembly of the 8086 microcode ROM. rusty86
+  refers to microcode lines by ROM address only; the ROM contents are not
+  included.
+- Ken Shirriff's articles on the 8086 die, bus interface unit, prefetch
+  queue and microcode.
