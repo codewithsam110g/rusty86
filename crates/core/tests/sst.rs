@@ -12,10 +12,13 @@
 //! <https://github.com/SingleStepTests/8086> (the directory holding
 //! `metadata.json`).
 //!
+//! Each test also checks that the disassembler takes exactly the test's
+//! bytes.
+//!
 //! * `cargo test -p rusty86-core --release --test sst` runs the minimal set
 //!   (`v2_minimal/core`), which still covers every opcode and flag outcome.
 //! * `cargo test -p rusty86-core --release --test sst -- --ignored` runs the
-//!   full `v2/core` set (about 640 000 tests).
+//!   full `v2/core` set (1,354,935 tests).
 //!
 //! Without the data the tests print a note and pass, unless
 //! `RUSTY86_SST_REQUIRED=1` is set, as it is in CI.
@@ -35,7 +38,7 @@ use std::{
 };
 
 use rusty86_core::{
-    BusKind, Clock as CpuClock, Cpu, FlatMemory, QueueOp, Registers, SegReg, TState,
+    BusKind, Clock as CpuClock, Cpu, FlatMemory, QueueOp, Registers, SegReg, TState, disassemble,
 };
 
 // ---------------------------------------------------------------------------
@@ -458,6 +461,17 @@ fn run_test(
 ) -> Result<(), String> {
     let init = &t.init.regs.0;
     let get = |i: usize| init[i].unwrap_or(0);
+
+    // The disassembler must take exactly the test's bytes.
+    let d = disassemble(&t.bytes, get(R_IP));
+    if d.len != t.bytes.len() {
+        return Err(format!(
+            "  disassembler: took {} of {} bytes (`{}`)\n",
+            d.len,
+            t.bytes.len(),
+            d.text
+        ));
+    }
 
     let mut bus = FlatMemory::new();
     for &(addr, val) in &t.init.ram {
