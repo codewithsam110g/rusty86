@@ -127,7 +127,21 @@ impl<B: Bus> Cpu<B> {
     pub fn set_registers(&mut self, r: Registers) {
         self.regs = r;
         self.regs.flags = (r.flags & crate::regs::flag::MASK) | crate::regs::flag::FIXED;
+        self.eu.next_op = None;
+        self.eu.want_fc = false;
         self.biu.flush_to(r.ip);
+    }
+
+    /// Change registers other than CS and IP without touching the queue, as
+    /// a handler outside the CPU would between instructions. Changes made to
+    /// CS or IP here are dropped; use [`Cpu::set_registers`] to jump.
+    pub fn edit_registers(&mut self, f: impl FnOnce(&mut Registers)) {
+        let mut r = self.registers();
+        f(&mut r);
+        r.cs = self.regs.cs;
+        r.ip = self.regs.ip;
+        self.regs = r;
+        self.regs.flags = (r.flags & crate::regs::flag::MASK) | crate::regs::flag::FIXED;
     }
 
     /// Put bytes in the queue as if they had been fetched from CS:IP onward.

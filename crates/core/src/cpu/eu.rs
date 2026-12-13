@@ -122,6 +122,9 @@ impl<B: Bus> Cpu<B> {
     /// The first byte of the next instruction, waiting for the loader to
     /// take it if it has not already.
     fn fetch_first(&mut self) -> u8 {
+        if let Some(op) = self.eu.next_op.take() {
+            return op;
+        }
         self.eu.want_fc = true;
         while self.eu.next_op.is_none() {
             self.tick();
@@ -174,6 +177,9 @@ impl<B: Bus> Cpu<B> {
     /// takes no clock of its own.
     pub(super) fn rni(&mut self, mc: u16) {
         self.eu.mc = mc;
+        if self.eu.next_op.is_some() {
+            return;
+        }
         self.eu.want_fc = true;
         while self.eu.next_op.is_none() {
             self.tick();
@@ -228,7 +234,9 @@ impl<B: Bus> Cpu<B> {
         while !self.bus_last_t3() {
             self.tick();
         }
-        self.eu.want_fc = true;
+        if self.eu.next_op.is_none() {
+            self.eu.want_fc = true;
+        }
         while !self.biu.eu_done {
             self.tick();
         }
@@ -550,7 +558,9 @@ impl<B: Bus> Cpu<B> {
         if self.eu.halted {
             return;
         }
-        self.eu.want_fc = true;
+        if self.eu.next_op.is_none() {
+            self.eu.want_fc = true;
+        }
         while self.eu.next_op.is_none() {
             self.tick();
         }

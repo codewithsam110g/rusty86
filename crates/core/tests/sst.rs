@@ -760,7 +760,7 @@ fn sst_v2_minimal_core() {
 }
 
 #[test]
-#[ignore = "full suite: about 640 000 tests; run with --ignored"]
+#[ignore = "full suite: 1,354,935 tests; run with --ignored"]
 fn sst_v2_core() {
     run_suite("v2/core");
 }
