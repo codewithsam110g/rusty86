@@ -84,6 +84,22 @@ Only software whose licence allows redistribution and automated use is used, and
   `cargo test --release -- --ignored` runs the full `v2` set locally.
 - Tests named in the suite's `revocation_list.txt` are skipped.
 
+## 2026-12-13: the CPU core is rusty86's own code (Q46)
+
+The owner chose to write the core from scratch. The MartyPC port described below was discarded before it
+was committed, and no ported file or close translation of it goes into the repo.
+
+The new core is designed from primary and reverse-engineering sources, and its timing is tuned against the
+SingleStepTests 8086 v2 traces:
+
+- Intel's *8086 Family User's Manual* (1979) and the 8086 datasheet: instruction semantics, bus cycles, pins.
+- Ken Shirriff's 8086/8088 articles (righto.com): the 6-byte queue and its fetch policy, the loader's FC/SC
+  timing and NXT/RNI, the bus state machine with its TS and T0 states before T1, SUSP, CORR and FLUSH.
+- reenigne's 8086 microcode disassembly: which microcode lines an instruction runs, cited by ROM address only.
+- MartyPC may be read and cited for observed behaviour, but its code and structure are not translated.
+
+The entries below about MartyPC record what was tried first; they no longer describe the code.
+
 ## 2026-12-13: one core, not two
 
 The CPU is written once, the way MartyPC does it: each instruction is straight-line Rust that calls `cycle()`
@@ -102,7 +118,7 @@ This goes further than Q37, which allowed MartyPC to be studied and cited. It ne
 
 | # | Topic | Options | Status |
 |---|---|---|---|
-| Q46 | Source of the CPU core | (a) keep the MartyPC port with its MIT notice; (b) replace it with rusty86's own code, using MartyPC only as a reference. | **open, needs owner** |
+| Q46 | Source of the CPU core | **(b) rusty86's own code.** The MartyPC port is discarded; it was never committed. | owner, 2026-12-13 |
 
 rusty86's own changes on top of the port retune it from the 8088 to the 8086, checked against
 SingleStepTests 8086 v2: a 16-bit bus and 6-byte queue, no fetch-delay cancel on a queue read, an EU request
