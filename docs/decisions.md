@@ -143,3 +143,13 @@ The teaching window (`crates/gui`) uses gpui 0.3.0 from crates.io, following Q40
 
 It was checked under Xvfb with Mesa's software Vulkan driver: the window draws, the keys step, Play runs
 and Q quits. It has not been tried on macOS, Windows or a Wayland desktop.
+
+## 2026-12-13: the BIOS for the PC
+
+The PC boots [GLaBIOS](https://github.com/640-KB/GLaBIOS) 0.4.2, the 8088 build (`GLABIOS_0.4.2_8T.ROM`),
+as the regression set (Q41) planned, and following Q39: no ROM images are committed. It is GPLv3, so it is downloaded by
+`scripts/fetch-glabios.sh` with a pinned hash and kept out of the repository, along with its assembly
+listing. The PC is checked against its power-on self test, which tests the DMA controller, timer, interrupt
+controller, memory and keyboard the way the hardware should behave. Getting through it found one bug: the
+CPU's interrupt acknowledge asked the board for a vector on both INTA cycles, so the interrupt controller
+took the request on the first and answered the second with IR7. `Bus::inta` now says which cycle it is.

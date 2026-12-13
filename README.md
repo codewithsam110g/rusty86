@@ -25,8 +25,13 @@ It is heading for two things:
   interrupt takes to be accepted is not yet checked against a real chip.
 - **Teaching mode.** Steps forwards and back by clock, bus cycle, microcode
   line or instruction, in the terminal or in a window.
-- **Not yet:** the PC around the CPU, its screen, and the fuller teaching
-  views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
+- **The PC.** An IBM XT-style board around the CPU: interrupt controller,
+  timer, DMA controller, keyboard and switches, and a CGA card. With the
+  open-source GLaBIOS it passes every power-on self test up to the floppy
+  controller, then tries to boot after a key press.
+- **Not yet:** the floppy controller and disks (so DOS does not boot yet),
+  the PC's screen in a window, graphics modes, sound, and the fuller
+  teaching views. See [docs/workflow-proposal.md](docs/workflow-proposal.md) for the
   plan.
 
 ## Building
@@ -64,6 +69,11 @@ target/release/rusty86 debug program.com
 # time, forwards and back.
 target/release/rusty86 teach program.com
 
+# Power on the PC with a BIOS ROM and print its screen after S seconds of
+# emulated time.
+scripts/fetch-glabios.sh
+target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 10
+
 # Disassemble.
 target/release/rusty86 disasm program.com
 
@@ -76,7 +86,11 @@ target/release/rusty86-gui --rate 20 program.com
 
 The DOS stand-in answers INT 20h and INT 21h functions 00h, 01h, 02h, 06h,
 09h, 25h, 30h, 35h and 4Ch. It is for small test programs; real DOS will boot
-on the emulated PC.
+on the emulated PC once it has a floppy controller.
+
+No BIOS or DOS images are in this repository. `scripts/fetch-glabios.sh`
+downloads a pinned release of [GLaBIOS](https://github.com/640-KB/GLaBIOS)
+(GPLv3) into `roms/` and checks its hash.
 
 ## Layout
 
@@ -85,6 +99,7 @@ on the emulated PC.
 | `crates/core` (`rusty86-core`) | The CPU, the `Bus` trait it talks through, and the disassembler |
 | `crates/dos` (`rusty86-dos`) | The .COM loader and DOS services |
 | `crates/teach` (`rusty86-teach`) | Teaching mode: stepping and rewinding by clock, bus cycle, microcode line or instruction |
+| `crates/machine` (`rusty86-machine`) | The PC: memory map, I/O map and the chips on the board |
 | `crates/cli` (`rusty86-cli`) | The `rusty86` command |
 | `crates/gui` (`rusty86-gui`) | The teaching window, drawn with gpui |
 
@@ -99,6 +114,9 @@ cargo test --release
 scripts/fetch-singlesteptests.sh --full   # all 1,354,935 cases
 cargo test --release -p rusty86-core --test sst -- --ignored
 ```
+
+With the GLaBIOS ROM fetched, a test follows its power-on self test through
+to the boot attempt; without it that test is skipped.
 
 The program tests under `tests/programs` are assembled with
 [NASM](https://nasm.us), so it needs to be installed; without it they are

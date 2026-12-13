@@ -102,7 +102,36 @@ The `Bus` trait is the whole outside world: memory and I/O reads and writes,
 wait states, the INTR, NMI and TEST pins, the vector byte for INTA, and a
 clock callback. Reads and writes happen at the clock where data moves on the
 real bus. `FlatMemory` is 1 MiB of RAM and nothing else, for tests and bare
-programs. The PC will be another implementation of `Bus`.
+programs. The PC (`crates/machine`) is another implementation of `Bus`.
+
+INTA is two bus cycles, and `Bus::inta` is called for each. An 8259 takes the
+request into service on the first and puts the vector on the bus in the
+second; the CPU reads only the second.
+
+## The PC (`crates/machine`)
+
+`Board` is the XT's main board and implements `Bus`. Memory is RAM from 0 up
+to the configured size (640 KB by default), the CGA card's 16 KB at B8000h
+(mirrored up to BFFFFh), and the BIOS ROM ending at FFFFFh; anything else
+reads FFh. I/O ports follow the XT: 00h–0Fh the 8237 DMA controller,
+20h–21h the 8259 interrupt controller, 40h–43h the 8253 timer, 60h–63h the
+8255 that holds the keyboard data and the switches, 80h–83h the DMA page
+registers, A0h the NMI mask and 3D0h–3DFh the CGA card. Each repeats across
+its decoded block as on the real board.
+
+`Bus::clock` runs once per CPU clock and drives the rest of the board. The
+timer counts at a quarter of the CPU clock (1.193 MHz). Its channel 0 goes to
+IR0, channel 1 asks the DMA controller for a memory refresh on each rising
+edge, and channel 2's gate and output go through the 8255 to the speaker. The
+keyboard answers a reset (its clock line held low, then released) with AAh,
+raises IR1 when a scan code is ready, and is cleared through port B. The CGA
+status port works out the display enable and vertical retrace bits from the
+clock count: 912 dots a line, 262 lines, three dots per CPU clock.
+
+Not modelled yet: the clocks the refresh DMA cycles take from the CPU, the
+floppy controller, the speaker's sound, and anything the CGA card draws.
+`Pc` wraps a `Cpu<Board>` with a way to run for a number of clocks, press
+keys and read the text screen.
 
 ## The disassembler (`disasm.rs`)
 
