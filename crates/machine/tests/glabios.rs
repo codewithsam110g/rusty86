@@ -205,3 +205,62 @@ fn a_write_protected_floppy_refuses_the_write() {
     );
     assert!(!pc.floppy(0).unwrap().1);
 }
+
+/// Runs until the CGA is in a graphics mode whose colour register is
+/// `colour`, then a little longer so the drawing finishes.
+fn run_until_graphics(pc: &mut Pc, high: bool, colour: u8, seconds: u32) -> bool {
+    for _ in 0..seconds * 20 {
+        pc.run_for(CPU_HZ as u64 / 20);
+        let cga = &pc.board().cga;
+        if cga.graphics() && (cga.mode & 0x10 != 0) == high && cga.colour == colour {
+            pc.run_for(CPU_HZ as u64 / 2);
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn the_bios_draws_in_both_graphics_modes() {
+    let Some(bios) = rom() else { return };
+    let Some(boot) = assemble("graphics") else {
+        return;
+    };
+    let mut disk = vec![0; 368_640];
+    disk[..512].copy_from_slice(&boot);
+    let mut pc = Pc::new(&Config::new(bios)).unwrap();
+    pc.insert_floppy(0, disk, true).unwrap();
+
+    let at =
+        |g: &rusty86_machine::cga::GraphicsScreen, x: usize, y: usize| g.pixels[y * g.width + x];
+    let cga = |pc: &Pc| pc.board().cga.graphics_screen();
+
+    // 320x200 as the BIOS sets it up: palette 1, bright.
+    assert!(
+        run_until_graphics(&mut pc, false, 0x30, 30),
+        "{:#?}",
+        pc.screen_text()
+    );
+    let g = cga(&pc);
+    assert_eq!((g.width, g.height, g.enabled), (320, 200, true));
+    let bands: Vec<u8> = [10, 60, 110, 160].iter().map(|&y| at(&g, 100, y)).collect();
+    assert_eq!(bands, [0, 11, 13, 15]);
+    assert_eq!(at(&g, 20, 20), 15, "the diagonal drawn with INT 10h");
+    assert_eq!(at(&g, 21, 20), 0);
+
+    press(&mut pc, 0x39);
+    assert!(run_until_graphics(&mut pc, true, 0x3F, 10));
+    let g = cga(&pc);
+    assert_eq!((g.width, g.height), (640, 200));
+    let line: Vec<u8> = (0..8).map(|x| at(&g, x, 7)).collect();
+    assert_eq!(line, [15, 15, 15, 15, 0, 0, 0, 0]);
+
+    press(&mut pc, 0x39);
+    // Blue background, and palette 1 chosen again through INT 10h. Setting
+    // the background also sets the intensity from BL's bit 4, here clear.
+    assert!(run_until_graphics(&mut pc, false, 0x21, 10));
+    let g = cga(&pc);
+    assert_eq!(g.border, 1);
+    let bands: Vec<u8> = [10, 60, 110, 160].iter().map(|&y| at(&g, 100, y)).collect();
+    assert_eq!(bands, [1, 3, 5, 7]);
+}

@@ -44,6 +44,19 @@ pub struct TextScreen {
     pub enabled: bool,
 }
 
+/// A graphics mode screen as the card would show it: one colour number
+/// (an index into [`PALETTE`]) for each pixel, row by row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsScreen {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+    /// The border colour around the picture.
+    pub border: u8,
+    /// The mode register's video enable: when clear the screen is blank.
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Cga {
     pub memory: Vec<u8>,
@@ -153,6 +166,75 @@ impl Cga {
         }
     }
 
+    /// The colours a 320x200 pixel value of 0 to 3 shows. 0 is the colour
+    /// register's low four bits. The colour register's bit 5 picks green,
+    /// red and brown or cyan, magenta and white; with the mode register's
+    /// black-and-white bit set the card gives cyan, red and white. Bit 4
+    /// brightens the three.
+    fn four_colours(&self) -> [u8; 4] {
+        let bright = (self.colour >> 1) & 0x08;
+        let [a, b, c] = if self.mode & 0x04 != 0 {
+            [3, 4, 7]
+        } else if self.colour & 0x20 != 0 {
+            [3, 5, 7]
+        } else {
+            [2, 4, 6]
+        };
+        [self.colour & 0x0F, a | bright, b | bright, c | bright]
+    }
+
+    /// The graphics screen. Each character row of the 6845 is
+    /// `crtc[9] + 1` scan lines; the card fetches two bytes for each
+    /// character from the address the 6845 gives, with the scan line's
+    /// lowest bit choosing the second 8 KB. 640x200 shows black and the
+    /// colour register's colour; 320x200 shows two bits a pixel.
+    pub fn graphics_screen(&self) -> GraphicsScreen {
+        let chars = match self.crtc[1] as usize {
+            0 => 40,
+            n => n,
+        };
+        let rows = match self.crtc[6] as usize {
+            0 => 100,
+            n => n,
+        };
+        let lines = self.crtc[9] as usize % 32 + 1;
+        let high = self.mode & 0x10 != 0;
+        // A character's two bytes are 16 pixels at 640 wide, 8 at 320.
+        let width = if high { chars * 16 } else { chars * 8 };
+        let height = rows * lines;
+        let start = self.start();
+        let colours = self.four_colours();
+        let mut pixels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            let row = y / lines;
+            let bank = ((y % lines) & 1) << 13;
+            for c in 0..chars {
+                let ma = start + row * chars + c;
+                for k in 0..2 {
+                    let at = ((ma * 2 + k) & 0x1FFF) | bank;
+                    let byte = self.memory[at];
+                    if high {
+                        for bit in (0..8).rev() {
+                            let on = (byte >> bit) & 1 != 0;
+                            pixels.push(if on { self.colour & 0x0F } else { 0 });
+                        }
+                    } else {
+                        for pair in (0..4).rev() {
+                            pixels.push(colours[((byte >> (pair * 2)) & 3) as usize]);
+                        }
+                    }
+                }
+            }
+        }
+        GraphicsScreen {
+            width,
+            height,
+            pixels,
+            border: if high { 0 } else { self.colour & 0x0F },
+            enabled: self.mode & 0x08 != 0,
+        }
+    }
+
     /// The text screen as lines of characters, using the start address and
     /// width the BIOS set: 80 or 40 columns by 25 rows.
     pub fn text(&self) -> Vec<String> {
@@ -213,6 +295,44 @@ mod tests {
         assert_eq!(t[1], "╔");
         assert_eq!(cp437(0xFF), '\u{a0}');
         assert_eq!(cp437(0xB0), '░');
+    }
+
+    #[test]
+    fn graphics_at_320_interleave_the_lines_and_use_the_palette() {
+        let mut c = Cga::new();
+        c.mode = 0x0A; // graphics, video on
+        c.crtc[1] = 40;
+        c.crtc[6] = 100;
+        c.crtc[9] = 1;
+        c.colour = 0x01; // blue background, green, red, brown
+        c.memory[0] = 0b00_01_10_11;
+        c.memory[0x2000] = 0b11_00_00_00; // line 1
+        c.memory[80] = 0b01_00_00_00; // line 2
+        let g = c.graphics_screen();
+        assert_eq!((g.width, g.height), (320, 200));
+        assert_eq!(&g.pixels[..4], &[1, 2, 4, 6]);
+        assert_eq!(g.pixels[320], 6);
+        assert_eq!(g.pixels[640], 2);
+        assert_eq!(g.border, 1);
+        c.colour = 0x30; // the bright cyan, magenta and white palette
+        assert_eq!(&c.graphics_screen().pixels[..4], &[0, 11, 13, 15]);
+        c.mode |= 0x04; // black and white: cyan, red and white
+        assert_eq!(&c.graphics_screen().pixels[..4], &[0, 11, 12, 15]);
+    }
+
+    #[test]
+    fn graphics_at_640_use_one_bit_a_pixel_and_the_colour_register() {
+        let mut c = Cga::new();
+        c.mode = 0x1A;
+        c.crtc[1] = 40;
+        c.crtc[6] = 100;
+        c.crtc[9] = 1;
+        c.colour = 0x0E;
+        c.memory[1] = 0x81;
+        let g = c.graphics_screen();
+        assert_eq!((g.width, g.height), (640, 200));
+        assert_eq!(&g.pixels[8..16], &[14, 0, 0, 0, 0, 0, 0, 14]);
+        assert_eq!(g.border, 0);
     }
 
     #[test]
