@@ -1,0 +1,335 @@
+//! An XT-class PC around the rusty86 8086.
+//!
+//! The board has up to 640 KB of RAM, a CGA, a BIOS ROM at the top of the
+//! address space, and the XT's support chips: the 8259 interrupt
+//! controller, the 8253 timer, the 8237 DMA controller and the 8255 that
+//! reads the keyboard and the configuration switches. Timer 1 asks DMA
+//! channel 0 for a refresh cycle every 15 µs, as on the real board.
+//!
+//! Not yet modelled: the bus cycles refresh takes from the CPU, the floppy
+//! and hard disk controllers, and sound output.
+
+pub mod cga;
+pub mod dma;
+pub mod pic;
+pub mod pit;
+pub mod ppi;
+
+use rusty86_core::{Bus, Cpu, StepResult};
+
+/// The CPU clock: 14.31818 MHz divided by 3.
+pub const CPU_HZ: f64 = 14_318_180.0 / 3.0;
+
+/// What to build.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The BIOS ROM image. It is mapped so that it ends at FFFFFh.
+    pub bios: Vec<u8>,
+    /// RAM in KB, from 64 to 640.
+    pub ram_kb: u32,
+    /// Floppy drives the switches report, 1 to 4.
+    pub floppies: u8,
+}
+
+impl Config {
+    pub fn new(bios: Vec<u8>) -> Self {
+        Config {
+            bios,
+            ram_kb: 640,
+            floppies: 1,
+        }
+    }
+
+    /// The XT's switch block: no POST loop, no FPU, all memory banks, CGA
+    /// at 80 columns, and the floppy count. Switch 1 says whether there
+    /// are any floppy drives at all.
+    fn switches(&self) -> u8 {
+        let drives = (self.floppies.clamp(1, 4) - 1) << 6;
+        drives | 0b10 << 4 | 0b11 << 2 | u8::from(self.floppies > 0)
+    }
+}
+
+#[derive(Debug)]
+pub enum ConfigError {
+    /// The BIOS image is empty, larger than 64 KB or not a multiple of 2 KB.
+    BadBios(usize),
+    BadRam(u32),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ConfigError::BadBios(n) => write!(
+                f,
+                "a BIOS image must be 2 KB to 64 KB in steps of 2 KB; this one is {n} bytes"
+            ),
+            ConfigError::BadRam(kb) => write!(f, "RAM must be 64 to 640 KB, not {kb}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Everything the CPU is plugged into.
+#[derive(Clone)]
+pub struct Board {
+    pub ram: Vec<u8>,
+    /// ROM, ending at FFFFFh.
+    pub rom: Vec<u8>,
+    rom_start: u32,
+    pub cga: cga::Cga,
+    pub pic: pic::Pic,
+    pub pit: pit::Pit,
+    pub dma: dma::Dma,
+    pub ppi: ppi::Ppi,
+    /// NMI mask register at A0h.
+    pub nmi_enabled: bool,
+    /// CPU clocks since power on.
+    pub clocks: u64,
+    refresh_line: bool,
+    /// Refresh transfers DMA channel 0 has made.
+    pub refreshes: u64,
+}
+
+impl Board {
+    pub fn new(config: &Config) -> Result<Self, ConfigError> {
+        let n = config.bios.len();
+        if n == 0 || n > 0x10000 || !n.is_multiple_of(0x800) {
+            return Err(ConfigError::BadBios(n));
+        }
+        if !(64..=640).contains(&config.ram_kb) {
+            return Err(ConfigError::BadRam(config.ram_kb));
+        }
+        Ok(Board {
+            ram: vec![0; config.ram_kb as usize * 1024],
+            rom: config.bios.clone(),
+            rom_start: 0x10_0000 - n as u32,
+            cga: cga::Cga::new(),
+            pic: pic::Pic::new(),
+            pit: pit::Pit::new(),
+            dma: dma::Dma::new(),
+            ppi: ppi::Ppi::new(config.switches()),
+            nmi_enabled: false,
+            clocks: 0,
+            refresh_line: false,
+            refreshes: 0,
+        })
+    }
+
+    fn mem_peek(&self, addr: u32) -> u8 {
+        let addr = addr & 0xF_FFFF;
+        if (addr as usize) < self.ram.len() {
+            self.ram[addr as usize]
+        } else if (0xB8000..0xC0000).contains(&addr) {
+            self.cga.memory[(addr as usize) & (cga::MEMORY - 1)]
+        } else if addr >= self.rom_start {
+            self.rom[(addr - self.rom_start) as usize]
+        } else {
+            0xFF
+        }
+    }
+
+    fn timer_tick(&mut self) {
+        self.pit.counters[2].set_gate(self.ppi.timer2_gate());
+        self.pit.tick();
+        self.pic.set_line(0, self.pit.counters[0].out());
+        let refresh = self.pit.counters[1].out();
+        if refresh && !self.refresh_line && self.dma.ready(0) {
+            // A refresh is a memory read nobody keeps.
+            self.dma.transfer(0);
+            self.refreshes += 1;
+        }
+        self.refresh_line = refresh;
+    }
+}
+
+impl Bus for Board {
+    fn read(&mut self, addr: u32) -> u8 {
+        self.mem_peek(addr)
+    }
+
+    fn write(&mut self, addr: u32, value: u8) {
+        let addr = addr & 0xF_FFFF;
+        if (addr as usize) < self.ram.len() {
+            self.ram[addr as usize] = value;
+        } else if (0xB8000..0xC0000).contains(&addr) {
+            self.cga.memory[(addr as usize) & (cga::MEMORY - 1)] = value;
+        }
+    }
+
+    fn peek(&self, addr: u32) -> u8 {
+        self.mem_peek(addr)
+    }
+
+    fn io_read(&mut self, port: u16) -> u8 {
+        match port & 0x3FF {
+            0x000..=0x01F => self.dma.read((port & 0x0F) as u8),
+            0x020..=0x03F => self.pic.read(port & 1 != 0),
+            0x040..=0x05F => self.pit.read((port & 3) as u8),
+            0x060..=0x07F => {
+                let t2 = self.pit.counters[2].out();
+                self.ppi.read((port & 3) as u8, t2)
+            }
+            0x3D0..=0x3DF => self.cga.read((port & 0x0F) as u8, self.clocks),
+            _ => 0xFF,
+        }
+    }
+
+    fn io_write(&mut self, port: u16, value: u8) {
+        match port & 0x3FF {
+            0x000..=0x01F => self.dma.write((port & 0x0F) as u8, value),
+            0x020..=0x03F => self.pic.write(port & 1 != 0, value),
+            0x040..=0x05F => self.pit.write((port & 3) as u8, value),
+            0x060..=0x07F => {
+                self.ppi.write((port & 3) as u8, value, self.clocks);
+                self.pic.set_line(1, self.ppi.irq());
+            }
+            0x080..=0x09F => self.dma.write_page((port & 3) as u8, value),
+            0x0A0..=0x0BF => self.nmi_enabled = value & 0x80 != 0,
+            0x3D0..=0x3DF => self.cga.write((port & 0x0F) as u8, value),
+            _ => {}
+        }
+    }
+
+    fn intr(&self) -> bool {
+        self.pic.int()
+    }
+
+    fn inta(&mut self, second: bool) -> u8 {
+        if second {
+            self.pic.vector()
+        } else {
+            self.pic.acknowledge();
+            0xFF
+        }
+    }
+
+    fn clock(&mut self) {
+        self.clocks += 1;
+        if self.clocks.is_multiple_of(4) {
+            self.timer_tick();
+        }
+        self.ppi.clock(self.clocks);
+        self.pic.set_line(1, self.ppi.irq());
+    }
+}
+
+/// The whole PC.
+#[derive(Clone)]
+pub struct Pc {
+    pub cpu: Cpu<Board>,
+}
+
+impl Pc {
+    /// Build the PC and hold it at reset, ready to run the BIOS.
+    pub fn new(config: &Config) -> Result<Self, ConfigError> {
+        Ok(Pc {
+            cpu: Cpu::new(Board::new(config)?),
+        })
+    }
+
+    pub fn board(&self) -> &Board {
+        &self.cpu.bus
+    }
+
+    /// Run one instruction (or one clock while halted).
+    pub fn step(&mut self) -> StepResult {
+        self.cpu.step()
+    }
+
+    /// Run until at least `clocks` more CPU clocks have passed.
+    pub fn run_for(&mut self, clocks: u64) {
+        let end = self.cpu.bus.clocks + clocks;
+        while self.cpu.bus.clocks < end {
+            self.cpu.step();
+        }
+    }
+
+    /// A key was pressed or released (an XT scan code; add 80h for release).
+    pub fn key(&mut self, scan_code: u8) {
+        self.cpu.bus.ppi.key(scan_code);
+    }
+
+    /// The text on the CGA screen.
+    pub fn screen_text(&self) -> Vec<String> {
+        self.cpu.bus.cga.text()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tiny ROM: at reset, jump to code that writes "OK" to the screen
+    /// and halts.
+    fn rom() -> Vec<u8> {
+        let mut r = vec![0xFF; 0x800];
+        let code = [
+            0xB8, 0x00, 0xB8, // mov ax,0b800h
+            0x8E, 0xD8, // mov ds,ax
+            0xC7, 0x06, 0x00, 0x00, b'O', 0x07, // mov word [0],074fh
+            0xC7, 0x06, 0x02, 0x00, b'K', 0x07, // mov word [2],074bh
+            0xF4, // hlt
+        ];
+        r[..code.len()].copy_from_slice(&code);
+        // FFFF0h: jmp far FF80:0000.
+        r[0x7F0..0x7F5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x80, 0xFF]);
+        r
+    }
+
+    #[test]
+    fn it_starts_at_the_reset_vector() {
+        let mut pc = Pc::new(&Config::new(rom())).unwrap();
+        pc.cpu.bus.cga.mode = 1;
+        pc.run_for(1000);
+        assert_eq!(pc.screen_text()[0], "OK");
+        assert!(pc.cpu.is_halted());
+    }
+
+    #[test]
+    fn timer_0_interrupts_through_the_pic() {
+        let mut pc = Pc::new(&Config::new(rom())).unwrap();
+        let b = &mut pc.cpu.bus;
+        b.pic.write(false, 0x13);
+        b.pic.write(true, 0x08);
+        b.pic.write(true, 0x09);
+        b.pic.write(true, 0xFE);
+        b.pit.write(3, 0x36);
+        b.pit.write(0, 100);
+        b.pit.write(0, 0);
+        let mut seen = false;
+        for _ in 0..2000 {
+            b.clock();
+            seen |= b.intr();
+        }
+        assert!(seen);
+        b.inta(false);
+        assert_eq!(b.inta(true), 0x08);
+    }
+
+    #[test]
+    fn timer_1_drives_refresh() {
+        let mut pc = Pc::new(&Config::new(rom())).unwrap();
+        let b = &mut pc.cpu.bus;
+        b.dma.write(0x0B, 0x58);
+        b.dma.write(0x01, 0xFF);
+        b.dma.write(0x01, 0xFF);
+        b.dma.write(0x0A, 0x00);
+        b.pit.write(3, 0x54);
+        b.pit.write(1, 18);
+        for _ in 0..4 * 18 * 10 + 8 {
+            b.clock();
+        }
+        // Setting mode 2 raises OUT1, which counts as the first request.
+        assert_eq!(b.refreshes, 11);
+    }
+
+    #[test]
+    fn config_is_checked() {
+        assert!(Pc::new(&Config::new(vec![0; 100])).is_err());
+        let mut c = Config::new(rom());
+        c.ram_kb = 1024;
+        assert!(Pc::new(&c).is_err());
+        assert_eq!(Config::new(rom()).switches(), 0x2D);
+    }
+}

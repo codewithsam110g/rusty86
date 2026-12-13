@@ -4221,6 +4221,7 @@ version = "0.1.0"
 dependencies = [
  "rusty86-core",
  "rusty86-dos",
+ "rusty86-machine",
  "rusty86-teach",
 ]
 
@@ -4247,6 +4248,13 @@ dependencies = [
  "rusty86-core",
  "rusty86-dos",
  "rusty86-teach",
+]
+
+[[package]]
+name = "rusty86-machine"
+version = "0.1.0"
+dependencies = [
+ "rusty86-core",
 ]
 
 [[package]]
