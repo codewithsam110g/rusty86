@@ -81,12 +81,20 @@ used.
 
 ## Interrupts
 
-After each instruction, `step` takes a single-step trap if TF was set when
-the instruction started, otherwise an NMI or a maskable interrupt if the
-`Bus` reports one. MOV and POP to a segment register, and prefixes, hold
-interrupts off until after the next instruction. An interrupt runs the
-microcode's interrupt routine: two INTA bus cycles for a hardware interrupt,
-then the flags, CS and IP pushed and the vector loaded.
+After each instruction, `step` takes an NMI or a maskable interrupt if one
+is waiting, and otherwise a single-step trap if TF was set when the
+instruction started. An NMI edge is latched until it is taken; INTR is a
+level and needs IF. MOV and POP to a segment register hold interrupts off
+until after the next instruction, and prefixes are part of the instruction
+they precede. An interrupt runs the microcode's interrupt routine: two INTA
+bus cycles for a hardware interrupt, then the flags, CS and IP pushed and the
+vector loaded.
+
+Repeated string instructions and WAIT check for a waiting interrupt inside
+their loops, as their microcode does. They then back IP up (to the prefix
+before the opcode, or to the WAIT) so they carry on after the interrupt
+returns. HLT stops prefetching and runs a halt bus cycle; the CPU then idles
+until an NMI or an enabled INTR arrives.
 
 ## What the CPU is plugged into (`bus.rs`)
 
@@ -120,5 +128,6 @@ flags the service set. The program's clocks are all counted by the CPU.
 |---|---|
 | `crates/core/tests/sst.rs` | SingleStepTests 8086 v2: final registers and memory, and every clock of the trace. The minimal set runs by default; the full set with `--ignored`. |
 | `crates/core/tests/sequence.rs` | A program of many instructions, so the hand-over from one instruction to the next is tested too. |
+| `crates/core/tests/interrupts.rs` | Wait states, INTR, NMI, the trap, HLT, WAIT and interrupted REP strings. |
 | `crates/dos/tests/programs.rs` | The NASM programs in `tests/programs`, run to the end, with their output and exit codes. |
 | Unit tests | The disassembler, the DOS services and the command line. |

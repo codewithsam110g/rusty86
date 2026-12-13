@@ -19,10 +19,12 @@ It is heading for two things:
 - **Disassembler.** NASM syntax, including the undocumented opcodes.
 - **Command line.** Runs and steps through .COM programs on a small DOS
   stand-in.
-- **Not yet:** wait states, hardware interrupts and HLT wake-up have no
-  dedicated tests; the PC around the CPU, the window and the teaching views
-  are still to come. See [docs/workflow-proposal.md](docs/workflow-proposal.md)
-  for the plan.
+- **Beyond the test set.** Wait states, INTR with its INTA cycles, NMI, the
+  single-step trap, HLT, WAIT and interrupted REP strings have their own
+  tests of what runs and where execution resumes. How many clocks an
+  interrupt takes to be accepted is not yet checked against a real chip.
+- **Not yet:** the PC around the CPU, the window and the teaching views. See
+  [docs/workflow-proposal.md](docs/workflow-proposal.md) for the plan.
 
 ## Using it
 
