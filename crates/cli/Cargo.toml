@@ -14,3 +14,4 @@ path = "src/main.rs"
 rusty86-core = { path = "../core" }
 rusty86-dos = { path = "../dos" }
 rusty86-teach = { path = "../teach" }
+rusty86-machine = { path = "../machine" }
