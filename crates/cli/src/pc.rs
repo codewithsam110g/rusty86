@@ -1,54 +1,54 @@
 //! `rusty86 pc`: power on the XT-class PC and show its screen.
 
-use crate::{Options, parse_float, split_options};
+use crate::parse_float;
 use rusty86_machine::{CPU_HZ, Config, Pc, speaker};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-pub fn run(args: &[String]) -> Result<ExitCode, String> {
-    let (opts, rest) = split_options(
-        args,
-        &[
-            "--bios",
-            "--seconds",
-            "--ram",
-            "--floppies",
-            "--floppy",
-            "--wav",
-        ],
-    )?;
-    if !rest.is_empty() {
-        return Err(format!("unexpected argument {}", rest[0]));
+/// Power on an XT-class PC with an 8086 and the given BIOS ROM, run it for
+/// a while of emulated time and print its screen.
+#[derive(clap::Args)]
+pub struct Args {
+    /// The BIOS ROM.
+    #[arg(long, value_name = "FILE")]
+    bios: PathBuf,
+    /// A disk image for drive A:, write-protected.
+    #[arg(long, value_name = "IMAGE")]
+    floppy: Option<PathBuf>,
+    /// Seconds of emulated time to run.
+    #[arg(long, default_value_t = 5.0, value_parser = parse_float)]
+    seconds: f64,
+    /// Memory in KB, 64 to 640.
+    #[arg(long, value_name = "KB")]
+    ram: Option<u32>,
+    /// How many floppy drives the switches report, 0 to 4.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=4))]
+    floppies: Option<u8>,
+    /// Write the speaker's sound to this WAV file.
+    #[arg(long, value_name = "OUT")]
+    wav: Option<PathBuf>,
+}
+
+fn read(path: &PathBuf) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn run(args: &Args) -> Result<ExitCode, String> {
+    let seconds = args.seconds;
+    let mut config = Config::new(read(&args.bios)?);
+    if let Some(r) = args.ram {
+        config.ram_kb = r;
     }
-    let get = |name: &str, opts: &Options| {
-        opts.iter()
-            .rev()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.clone())
-    };
-    let bios_path = get("--bios", &opts).ok_or("--bios FILE is needed")?;
-    let seconds = match get("--seconds", &opts) {
-        Some(s) => parse_float("--seconds", &s)?,
-        None => 5.0,
-    };
-    let bios = std::fs::read(&bios_path).map_err(|e| format!("{bios_path}: {e}"))?;
-    let mut config = Config::new(bios);
-    if let Some(r) = get("--ram", &opts) {
-        config.ram_kb = r.parse().map_err(|_| format!("--ram {r}: give KB"))?;
-    }
-    if let Some(f) = get("--floppies", &opts) {
-        config.floppies = match f.parse() {
-            Ok(n @ 0..=4) => n,
-            _ => return Err(format!("--floppies {f}: give 0 to 4")),
-        };
+    if let Some(f) = args.floppies {
+        config.floppies = f;
     }
     let mut pc = Pc::new(&config).map_err(|e| e.to_string())?;
-    if let Some(path) = get("--floppy", &opts) {
-        let image = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-        pc.insert_floppy(0, image, true)
-            .map_err(|e| format!("{path}: {e}"))?;
+    if let Some(path) = &args.floppy {
+        pc.insert_floppy(0, read(path)?, true)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let total = (seconds * CPU_HZ) as u64;
-    if let Some(path) = get("--wav", &opts) {
+    if let Some(path) = &args.wav {
         // The speaker keeps at most a second, so collect it as the PC runs.
         let mut sound = Vec::new();
         let end = pc.board().clocks + total;
@@ -56,7 +56,8 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
             pc.run_for((CPU_HZ as u64 / 10).min(end - pc.board().clocks));
             sound.extend(pc.take_sound());
         }
-        std::fs::write(&path, speaker::wav(&sound)).map_err(|e| format!("{path}: {e}"))?;
+        std::fs::write(path, speaker::wav(&sound))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     } else {
         pc.run_for(total);
     }

@@ -3,41 +3,97 @@
 mod debug;
 mod pace;
 mod pc;
+mod prompt;
 mod teach;
 
+use clap::{Parser, Subcommand};
 use rusty86_core::disassemble;
 use rusty86_dos::{BufferConsole, Console, Dos, Event};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-rusty86, a clock-accurate Intel 8086 emulator
+/// rusty86, a clock-accurate Intel 8086 emulator.
+#[derive(Parser)]
+#[command(
+    name = "rusty86",
+    version,
+    about = "rusty86, a clock-accurate Intel 8086 emulator"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
 
-Usage:
-  rusty86 run [--speed X] [--mhz F] PROGRAM.COM [ARGS...]
-      Run a .COM program with a minimal DOS. --speed is a multiple of
-      real time (default 1; 0 runs as fast as possible). --mhz is the CPU
-      clock (default 4.772727).
-  rusty86 debug PROGRAM.COM [ARGS...]
-      Step through a .COM program.
-  rusty86 teach PROGRAM.COM [ARGS...]
-      Walk through a .COM program one clock, bus cycle, microcode line or
-      instruction at a time, forwards and back. Program input is empty and
-      output is kept to show on request.
-  rusty86 teach --bios FILE
-      The same for the whole PC from power on, with what the interrupt
-      controller, timer, DMA, speaker and CGA beam do on each clock.
-  rusty86 pc --bios FILE [--floppy IMAGE] [--seconds S] [--ram KB] [--floppies N]
-             [--wav OUT]
-      Power on an XT-class PC with an 8086 and the given BIOS ROM, with a
-      write-protected disk image in drive A:, run it for S seconds of
-      emulated time (default 5) and print its screen. With --wav, the
-      speaker's sound goes to OUT as a WAV file.
-  rusty86 disasm [--org N] FILE
-      Disassemble FILE in NASM syntax. N is decimal, 0x.. or ..h; it
-      defaults to 100h for .COM files and 0 otherwise.
-  rusty86 --version";
+#[derive(Subcommand)]
+enum Command {
+    /// Run a .COM program with a minimal DOS.
+    Run {
+        /// A multiple of real time; 0 runs as fast as possible.
+        #[arg(long, default_value_t = 1.0, value_parser = parse_float)]
+        speed: f64,
+        /// The CPU clock in MHz.
+        #[arg(long, default_value_t = 4.772727, value_parser = parse_float)]
+        mhz: f64,
+        #[command(flatten)]
+        program: Program,
+    },
+    /// Step through a .COM program.
+    Debug {
+        #[command(flatten)]
+        program: Program,
+    },
+    /// Walk through a .COM program, or with --bios the whole PC from power
+    /// on, one clock, bus cycle, microcode line or instruction at a time,
+    /// forwards and back.
+    ///
+    /// A program's input is empty and its output is kept to show on
+    /// request. In the PC each clock also shows what the interrupt
+    /// controller, timer, DMA, speaker and CGA beam do.
+    #[command(
+        override_usage = "rusty86 teach <PROGRAM> [ARGS]...\n       rusty86 teach --bios <FILE>"
+    )]
+    Teach {
+        /// The BIOS ROM to power the PC on with.
+        #[arg(long, value_name = "FILE", conflicts_with = "command")]
+        bios: Option<PathBuf>,
+        #[command(flatten)]
+        program: Option<Program>,
+    },
+    /// Power on an XT-class PC with an 8086, run it and print its screen.
+    Pc(pc::Args),
+    /// Disassemble a file in NASM syntax.
+    Disasm {
+        /// The address of the first byte: decimal, 0x.. or ..h. It defaults
+        /// to 100h for .COM files and 0 otherwise.
+        #[arg(long, value_parser = parse_number)]
+        org: Option<u16>,
+        file: PathBuf,
+    },
+}
+
+/// A .COM program and its command line. Everything after the program is
+/// its command line, options included.
+#[derive(clap::Args)]
+struct Program {
+    /// The .COM program, then its command line.
+    #[arg(
+        required = true,
+        trailing_var_arg = true,
+        value_names = ["PROGRAM", "ARGS"]
+    )]
+    command: Vec<String>,
+}
+
+impl Program {
+    fn program(&self) -> &Path {
+        Path::new(&self.command[0])
+    }
+
+    fn args(&self) -> &[String] {
+        &self.command[1..]
+    }
+}
 
 fn parse_number(s: &str) -> Result<u16, String> {
     let (digits, radix) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
@@ -50,38 +106,11 @@ fn parse_number(s: &str) -> Result<u16, String> {
     u16::from_str_radix(digits, radix).map_err(|e| format!("{s}: {e}"))
 }
 
-/// Options as (name, value) pairs.
-type Options = Vec<(String, String)>;
-
-/// Options before the first plain argument, then the rest as they are.
-/// Each option takes one value, as `--name value` or `--name=value`.
-fn split_options(args: &[String], known: &[&str]) -> Result<(Options, Vec<String>), String> {
-    let mut opts = Vec::new();
-    let mut i = 0;
-    while i < args.len() && args[i].starts_with("--") {
-        let (name, value) = match args[i].split_once('=') {
-            Some((n, v)) => (n.to_string(), v.to_string()),
-            None => {
-                let v = args
-                    .get(i + 1)
-                    .ok_or_else(|| format!("{} needs a value", args[i]))?;
-                i += 1;
-                (args[i - 1].clone(), v.clone())
-            }
-        };
-        if !known.contains(&name.as_str()) {
-            return Err(format!("unknown option {name}"));
-        }
-        opts.push((name, value));
-        i += 1;
-    }
-    Ok((opts, args[i..].to_vec()))
-}
-
-fn parse_float(name: &str, v: &str) -> Result<f64, String> {
+/// A number of 0 or more.
+fn parse_float(v: &str) -> Result<f64, String> {
     match v.parse::<f64>() {
         Ok(x) if x >= 0.0 && x.is_finite() => Ok(x),
-        _ => Err(format!("{name}: {v} is not a number of 0 or more")),
+        _ => Err(format!("{v} is not a number of 0 or more")),
     }
 }
 
@@ -107,9 +136,8 @@ impl Console for StdConsole {
     }
 }
 
-fn load_with<C: Console>(rest: &[String], console: C) -> Result<Dos<C>, String> {
-    let (program, args) = rest.split_first().ok_or("no program given")?;
-    let bytes = std::fs::read(program).map_err(|e| format!("{program}: {e}"))?;
+fn load_with<C: Console>(program: &Path, args: &[String], console: C) -> Result<Dos<C>, String> {
+    let bytes = std::fs::read(program).map_err(|e| format!("{}: {e}", program.display()))?;
     let tail = if args.is_empty() {
         String::new()
     } else {
@@ -118,13 +146,13 @@ fn load_with<C: Console>(rest: &[String], console: C) -> Result<Dos<C>, String> 
     Dos::load_com(&bytes, tail.as_bytes(), console).map_err(|e| e.to_string())
 }
 
-fn load(rest: &[String]) -> Result<Dos<StdConsole>, String> {
-    load_with(rest, StdConsole)
+fn load(p: &Program) -> Result<Dos<StdConsole>, String> {
+    load_with(p.program(), p.args(), StdConsole)
 }
 
 /// Load with input and output kept in memory, so the session can rewind.
-fn load_buffered(rest: &[String]) -> Result<Dos<BufferConsole>, String> {
-    load_with(rest, BufferConsole::default())
+fn load_buffered(p: &Program) -> Result<Dos<BufferConsole>, String> {
+    load_with(p.program(), p.args(), BufferConsole::default())
 }
 
 /// How a program ended, in words, for anything but a normal exit.
@@ -155,17 +183,8 @@ fn finish(e: Event) -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<ExitCode, String> {
-    let (opts, rest) = split_options(args, &["--speed", "--mhz"])?;
-    let mut speed = 1.0;
-    let mut mhz = 4.772727;
-    for (name, v) in &opts {
-        match name.as_str() {
-            "--speed" => speed = parse_float(name, v)?,
-            _ => mhz = parse_float(name, v)?,
-        }
-    }
-    let mut dos = load(&rest)?;
+fn run(speed: f64, mhz: f64, program: &Program) -> Result<ExitCode, String> {
+    let mut dos = load(program)?;
     let pace = pace::Pace::new(mhz * 1e6, speed);
     loop {
         for _ in 0..4096 {
@@ -184,14 +203,10 @@ pub fn listing_line(ip: u16, bytes: &[u8], text: &str) -> String {
     format!("{ip:04X}  {hex:<14}  {text}")
 }
 
-fn disasm(args: &[String]) -> Result<ExitCode, String> {
-    let (opts, rest) = split_options(args, &["--org"])?;
-    let [file] = rest.as_slice() else {
-        return Err("disasm takes one file".into());
-    };
-    let org = match opts.last() {
-        Some((_, v)) => parse_number(v)?,
-        None if Path::new(file)
+fn disasm(org: Option<u16>, file: &Path) -> Result<ExitCode, String> {
+    let org = match org {
+        Some(org) => org,
+        None if file
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("com")) =>
         {
@@ -199,7 +214,7 @@ fn disasm(args: &[String]) -> Result<ExitCode, String> {
         }
         None => 0,
     };
-    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let mut out = std::io::stdout().lock();
     let mut at = 0;
     while at < bytes.len() {
@@ -217,32 +232,27 @@ fn disasm(args: &[String]) -> Result<ExitCode, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("run") => run(&args[1..]),
-        Some("debug") => load(&args[1..])
+    let result = match Cli::parse().command {
+        Command::Run {
+            speed,
+            mhz,
+            program,
+        } => run(speed, mhz, &program),
+        Command::Debug { program } => load(&program)
             .and_then(debug::repl)
             .map(|()| ExitCode::SUCCESS),
-        Some("teach") if args.get(1).is_some_and(|a| a == "--bios") => {
-            teach::pc(&args[1..]).map(|()| ExitCode::SUCCESS)
-        }
-        Some("teach") => load_buffered(&args[1..])
+        Command::Teach {
+            bios: Some(bios), ..
+        } => teach::pc(&bios).map(|()| ExitCode::SUCCESS),
+        Command::Teach {
+            program: Some(program),
+            ..
+        } => load_buffered(&program)
             .and_then(teach::program)
             .map(|()| ExitCode::SUCCESS),
-        Some("disasm") => disasm(&args[1..]),
-        Some("pc") => pc::run(&args[1..]),
-        Some("--version" | "-V") => {
-            println!("rusty86 {}", env!("CARGO_PKG_VERSION"));
-            Ok(ExitCode::SUCCESS)
-        }
-        Some("--help" | "-h" | "help") => {
-            println!("{USAGE}");
-            Ok(ExitCode::SUCCESS)
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+        Command::Teach { .. } => unreachable!("clap asks for a program or --bios"),
+        Command::Pc(args) => pc::run(&args),
+        Command::Disasm { org, file } => disasm(org, &file),
     };
     result.unwrap_or_else(|e| {
         eprintln!("rusty86: {e}");
@@ -253,6 +263,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     fn strings(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -266,22 +277,40 @@ mod tests {
         assert!(parse_number("10000h").is_err());
     }
 
+    fn parse(a: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("rusty86").chain(a.iter().copied()))
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
     #[test]
     fn options_stop_at_the_program() {
-        let (opts, rest) = split_options(
-            &strings(&["--speed", "2", "--mhz=8", "a.com", "--speed", "x"]),
-            &["--speed", "--mhz"],
-        )
-        .unwrap();
-        assert_eq!(
-            opts,
-            vec![
-                ("--speed".to_string(), "2".to_string()),
-                ("--mhz".to_string(), "8".to_string())
-            ]
-        );
-        assert_eq!(rest, strings(&["a.com", "--speed", "x"]));
-        assert!(split_options(&strings(&["--fast", "1"]), &["--speed"]).is_err());
-        assert!(split_options(&strings(&["--speed"]), &["--speed"]).is_err());
+        let Command::Run {
+            speed,
+            mhz,
+            program,
+        } = parse(&["run", "--speed", "2", "--mhz=8", "a.com", "--speed", "x"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run");
+        };
+        assert_eq!((speed, mhz), (2.0, 8.0));
+        assert_eq!(program.program(), Path::new("a.com"));
+        assert_eq!(program.args(), strings(&["--speed", "x"]));
+        assert!(parse(&["run", "--fast", "1", "a.com"]).is_err());
+        assert!(parse(&["run", "--speed"]).is_err());
+        assert!(parse(&["run", "--speed", "-1", "a.com"]).is_err());
+    }
+
+    #[test]
+    fn teach_takes_a_program_or_a_bios() {
+        assert!(parse(&["teach"]).is_err());
+        assert!(parse(&["teach", "--bios", "b.rom", "a.com"]).is_err());
+        assert!(parse(&["teach", "--bios", "b.rom"]).is_ok());
+        assert!(parse(&["teach", "a.com", "x"]).is_ok());
     }
 }

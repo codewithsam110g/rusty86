@@ -1,10 +1,10 @@
 //! A line-by-line debugger: step, look at registers, disassemble ahead.
 
+use crate::prompt::Prompt;
 use crate::{StdConsole, describe, listing_line};
 use rusty86_core::regs::{flag, phys};
 use rusty86_core::{Bus, Registers, disassemble};
 use rusty86_dos::{Dos, Event};
-use std::io::{BufRead, Write};
 
 const HELP: &str = "\
 s [n]  step n instructions (default 1)
@@ -57,16 +57,8 @@ pub fn repl(mut dos: Dos<StdConsole>) -> Result<(), String> {
     println!("Type h for help.");
     println!("{}", instruction_at(&dos, &dos.cpu.registers()).0);
     let mut ended = false;
-    let mut input = std::io::stdin().lock();
-    loop {
-        print!(">> ");
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        match input.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => return Err(e.to_string()),
-        }
+    let mut prompt = Prompt::new()?;
+    while let Some(line) = prompt.read()? {
         let mut words = line.split_whitespace();
         let cmd = words.next().unwrap_or("");
         match cmd {

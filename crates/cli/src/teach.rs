@@ -1,9 +1,10 @@
 //! `rusty86 teach`: walk through a program, or the whole PC, clock by clock.
 
+use crate::prompt::Prompt;
 use rusty86_dos::{BufferConsole, Dos};
 use rusty86_machine::{Config, Pc};
 use rusty86_teach::{Machine, Session, Unit, text};
-use std::io::{BufRead, Write};
+use std::path::Path;
 
 const HELP: &str = "\
 Enter or c  next clock        -c  previous clock
@@ -37,14 +38,8 @@ pub fn program(dos: Dos<BufferConsole>) -> Result<(), String> {
 }
 
 /// Walk through the PC from power on, with the BIOS at `bios`.
-pub fn pc(args: &[String]) -> Result<(), String> {
-    let [flag, path] = args else {
-        return Err("teach --bios FILE".to_string());
-    };
-    if flag != "--bios" {
-        return Err(format!("unexpected argument {flag}"));
-    }
-    let bios = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+pub fn pc(path: &Path) -> Result<(), String> {
+    let bios = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let pc = Pc::new(&Config::new(bios)).map_err(|e| e.to_string())?;
     repl(Session::new(pc), |p| p.screen_text().join("\n"))
 }
@@ -52,16 +47,8 @@ pub fn pc(args: &[String]) -> Result<(), String> {
 fn repl<M: Machine>(mut s: Session<M>, output: impl Fn(&M) -> String) -> Result<(), String> {
     println!("Type h for help.\n");
     println!("{}", text::view(&s, CONTEXT));
-    let mut input = std::io::stdin().lock();
-    loop {
-        print!(">> ");
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        match input.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) => return Err(e.to_string()),
-        }
+    let mut prompt = Prompt::new()?;
+    while let Some(line) = prompt.read()? {
         let cmd = line.trim();
         let (back, key) = match cmd.strip_prefix('-') {
             Some(k) => (true, k),
