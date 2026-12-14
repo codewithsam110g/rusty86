@@ -2,33 +2,22 @@
 //!
 //! The PC runs in real time, or at a multiple of it, a frame's worth of
 //! clocks at a time. The window shows the CGA screen and passes keys on as
-//! the XT keyboard would send them.
+//! the XT keyboard would send them, and plays the speaker through the
+//! computer's sound output while the PC runs at real time.
 
+use clap::Parser;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent,
     RenderImage, SharedString, Stateful, Task, Window, WindowBounds, WindowOptions, div, img,
     prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use rusty86_gui::{keys, picture, screen};
+use rusty86_gui::{keys, picture, screen, sound};
 use rusty86_machine::cga::{FRAME_CLOCKS, GraphicsScreen, PALETTE};
 use rusty86_machine::{CPU_HZ, Config, Pc};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-const USAGE: &str = "\
-usage: rusty86-pc --bios FILE [--floppy IMAGE] [--writable] [--speed N]
-
-Runs an XT-class PC with an 8086 in a window.
-  --bios FILE      the BIOS ROM, such as GLaBIOS from scripts/fetch-glabios.sh
-  --floppy IMAGE   a disk image for drive A: (160 KB to 2.88 MB)
-  --writable       let the PC write to the disk; changes are saved to IMAGE
-                   about once a second. Without it the disk is write-protected.
-  --speed N        times real time (default 1); 0 runs as fast as it can
-
-Keys go to the PC. The buttons along the top change the speed, pause and
-power cycle it, and save the whole PC's state and go back to it.";
 
 /// Wall time between runs of the PC.
 const TICK: Duration = Duration::from_millis(4);
@@ -69,6 +58,9 @@ struct PcWindow {
     speed: f64,
     paused: bool,
     disk: Option<Disk>,
+    /// The computer's sound output, if it has one.
+    sound: Option<sound::Output>,
+    muted: bool,
     /// Shift, control and alt as last passed to the PC.
     modifiers: (bool, bool, bool),
     last: Instant,
@@ -105,8 +97,14 @@ impl PcWindow {
                 }
             }
         });
+        let (sound, message) = match sound::Output::open() {
+            Ok(s) => (Some(s), None),
+            Err(e) => (None, Some(format!("no sound: {e}"))),
+        };
         let now = Instant::now();
         PcWindow {
+            sound,
+            muted: false,
             window_start: (now, pc.board().clocks),
             pc,
             focus,
@@ -118,7 +116,7 @@ impl PcWindow {
             achieved: 0.0,
             last_save: now,
             last_redraw: now,
-            message: None,
+            message,
             picture: None,
             state: None,
             _ticker: ticker,
@@ -137,6 +135,16 @@ impl PcWindow {
                 while now.elapsed() < BUDGET {
                     self.pc.run_for(FRAME_CLOCKS / 8);
                 }
+            }
+        }
+        // The speaker's sound only makes sense at real time; at other
+        // speeds it is let go.
+        let samples = self.pc.take_sound();
+        if let Some(out) = &mut self.sound {
+            if self.paused || self.muted || self.speed != 1.0 {
+                out.stop();
+            } else {
+                out.play(&samples);
             }
         }
         let (start, clocks) = self.window_start;
@@ -253,6 +261,18 @@ impl PcWindow {
                 cx.notify();
             },
         ))
+        .children(self.sound.is_some().then(|| {
+            self.button(
+                "sound",
+                if self.muted { "Sound off" } else { "Sound on" },
+                self.muted,
+                cx,
+                |w, cx| {
+                    w.muted = !w.muted;
+                    cx.notify();
+                },
+            )
+        }))
         .child(self.button("power", "Power cycle", false, cx, |w, cx| {
             w.save();
             w.pc.power_cycle();
@@ -393,56 +413,34 @@ impl Render for PcWindow {
     }
 }
 
+/// Runs an XT-class PC with an 8086 in a window.
+///
+/// Keys go to the PC. The buttons along the top change the speed, pause and
+/// power cycle it, turn the sound off, and save the whole PC's state and go
+/// back to it. Sound plays at 1× only.
+#[derive(Parser)]
+#[command(name = "rusty86-pc", version)]
 struct Args {
+    /// The BIOS ROM, such as GLaBIOS from scripts/fetch-glabios.sh.
+    #[arg(long, value_name = "FILE")]
     bios: String,
+    /// A disk image for drive A: (160 KB to 2.88 MB).
+    #[arg(long, value_name = "IMAGE")]
     floppy: Option<String>,
+    /// Let the PC write to the disk; changes are saved to IMAGE about once
+    /// a second. Without it the disk is write-protected.
+    #[arg(long, requires = "floppy")]
     writable: bool,
+    /// Times real time; 0 runs as fast as it can.
+    #[arg(long, default_value_t = 1.0, value_parser = speed)]
     speed: f64,
 }
 
-fn parse(args: &[String]) -> Result<Args, String> {
-    let mut bios = None;
-    let mut floppy = None;
-    let mut writable = false;
-    let mut speed = 1.0;
-    let mut i = 0;
-    while let Some(a) = args.get(i) {
-        if a == "--writable" {
-            writable = true;
-            i += 1;
-            continue;
-        }
-        let (name, value) = match a.split_once('=') {
-            Some((n, v)) => (n, v.to_string()),
-            None => {
-                i += 1;
-                let v = args.get(i).ok_or_else(|| format!("{a} needs a value"))?;
-                (a.as_str(), v.clone())
-            }
-        };
-        match name {
-            "--bios" => bios = Some(value),
-            "--floppy" => floppy = Some(value),
-            "--speed" => {
-                speed = value
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|s| s.is_finite() && *s >= 0.0)
-                    .ok_or_else(|| format!("--speed {value}: give a number, 0 or more"))?;
-            }
-            _ => return Err(format!("unknown option {name}")),
-        }
-        i += 1;
-    }
-    if writable && floppy.is_none() {
-        return Err("--writable needs --floppy".into());
-    }
-    Ok(Args {
-        bios: bios.ok_or("--bios FILE is needed")?,
-        floppy,
-        writable,
-        speed,
-    })
+fn speed(v: &str) -> Result<f64, String> {
+    v.parse::<f64>()
+        .ok()
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .ok_or_else(|| format!("{v}: give a number, 0 or more"))
 }
 
 fn build(args: &Args) -> Result<(Pc, Option<Disk>), String> {
@@ -465,23 +463,15 @@ fn build(args: &Args) -> Result<(Pc, Option<Disk>), String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{USAGE}");
-        return if args.is_empty() {
-            ExitCode::from(2)
-        } else {
-            ExitCode::SUCCESS
-        };
-    }
-    let built = parse(&args).and_then(|a| build(&a).map(|(pc, disk)| (pc, disk, a.speed)));
-    let (pc, disk, speed) = match built {
+    let args = Args::parse();
+    let (pc, disk) = match build(&args) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("rusty86-pc: {e}");
             return ExitCode::from(2);
         }
     };
+    let speed = args.speed;
 
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(920.0), px(560.0)), cx);
@@ -506,28 +496,30 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn strings(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
+    fn parse(a: &[&str]) -> Result<Args, clap::Error> {
+        Args::try_parse_from(std::iter::once("rusty86-pc").chain(a.iter().copied()))
     }
 
     #[test]
     fn options() {
-        let a = parse(&strings(&[
+        use clap::CommandFactory;
+        Args::command().debug_assert();
+        let a = parse(&[
             "--bios",
             "b.rom",
             "--floppy=a.img",
             "--writable",
             "--speed",
             "2",
-        ]))
+        ])
         .unwrap();
         assert_eq!(
             (a.bios.as_str(), a.floppy.as_deref(), a.writable, a.speed),
             ("b.rom", Some("a.img"), true, 2.0)
         );
-        assert_eq!(parse(&strings(&["--bios", "b"])).unwrap().speed, 1.0);
-        assert!(parse(&strings(&["--floppy", "a.img"])).is_err());
-        assert!(parse(&strings(&["--bios", "b", "--writable"])).is_err());
-        assert!(parse(&strings(&["--bios", "b", "--speed", "-1"])).is_err());
+        assert_eq!(parse(&["--bios", "b"]).unwrap().speed, 1.0);
+        assert!(parse(&["--floppy", "a.img"]).is_err());
+        assert!(parse(&["--bios", "b", "--writable"]).is_err());
+        assert!(parse(&["--bios", "b", "--speed", "-1"]).is_err());
     }
 }
