@@ -1,0 +1,19 @@
+[package]
+name = "rusty86-cli"
+description = "Command-line front end for rusty86: run, debug and disassemble 8086 programs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rusty86"
+path = "src/main.rs"
+
+[dependencies]
+rusty86-core = { path = "../core" }
+rusty86-dos = { path = "../dos" }
+rusty86-teach = { path = "../teach" }
+rusty86-machine = { path = "../machine" }
+clap = { version = "4.6.10", features = ["derive"] }
+rustyline = "19.0.0"

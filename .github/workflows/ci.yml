@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev \
+            libfreetype-dev libfontconfig-dev libasound2-dev
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: actions/cache@v4
+        with:
+          path: tests/sst
+          key: sst-${{ hashFiles('scripts/fetch-singlesteptests.sh') }}
+      - name: Fetch SingleStepTests
+        run: scripts/fetch-singlesteptests.sh
+      - uses: actions/cache@v4
+        with:
+          path: roms
+          key: roms-${{ hashFiles('scripts/fetch-glabios.sh') }}
+      - name: Fetch GLaBIOS
+        run: test -f roms/GLABIOS_0.4.2_8T.ROM || scripts/fetch-glabios.sh
+      - uses: actions/cache@v4
+        with:
+          path: disks
+          key: disks-${{ hashFiles('scripts/fetch-freedos.sh') }}
+      - name: Fetch FreeDOS
+        run: test -f disks/freedos-1.3-720k.img || scripts/fetch-freedos.sh
+      - name: Test
+        env:
+          RUSTY86_BIOS_REQUIRED: "1"
+          RUSTY86_FREEDOS_REQUIRED: "1"
+          RUSTY86_SST_REQUIRED: "1"
+          RUSTY86_NASM_REQUIRED: "1"
+        run: cargo test --workspace --release

@@ -1,10 +1,9 @@
-[package]
-name = "rusty86"
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/dos", "crates/teach", "crates/cli", "crates/gui", "crates/machine"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-
-[dependencies]
-bitflags = "2.9.3"
-clap = { version = "4.5.45", features = ["derive"] }
-num_enum = "0.7.4"
-rustyline = "17.0.1"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/codewithsam110g/rusty86"

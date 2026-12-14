@@ -1,2 +1,5 @@
 /target
 /asm
+/tests/sst/
+/roms/
+/disks/

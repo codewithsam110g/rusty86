@@ -1,0 +1,10 @@
+[package]
+name = "rusty86-machine"
+description = "An XT-class PC around the rusty86 8086: interrupt controller, timer, DMA, keyboard and CGA"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusty86-core = { path = "../core" }

@@ -1,0 +1,12 @@
+[package]
+name = "rusty86-core"
+description = "Clock-accurate Intel 8086 core, decoder and disassembler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+flate2 = "1"
