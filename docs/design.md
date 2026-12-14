@@ -217,7 +217,9 @@ the clock on show in words, and shows the PC's screen as text.
 | `crates/core/tests/sequence.rs` | A program of many instructions, so the hand-over from one instruction to the next is tested too. |
 | `crates/core/tests/interrupts.rs` | Wait states, INTR, NMI, the trap, HLT, WAIT and interrupted REP strings. |
 | `crates/dos/tests/programs.rs` | The NASM programs in `tests/programs`, run to the end, with their output and exit codes. |
-| Unit tests | The disassembler, the DOS services and the command line. |
+| `crates/machine/tests/glabios.rs` | GLaBIOS's power-on self tests, its graphics, its beep and a floppy boot. |
+| `crates/machine/tests/freedos.rs` | FreeDOS 1.3 boots from its floppy to `A:\>`, and VER and DIR run there. |
+| Unit tests | The disassembler, the DOS services, both command lines and the sound shaping. |
 
 ## The PC window (`crates/gui`, `rusty86-pc`)
 
@@ -255,4 +257,15 @@ The speaker (`crates/machine/src/speaker.rs`) is timer 2's output, let
 through by port B's speaker data bit. Every CPU clock adds to the current
 sample, and a sample at 48 kHz is the share of its clocks with the cone
 pushed out, from 0 to 1. At most a second is kept for whoever takes them.
-The window does not play sound yet: that needs an audio output library.
+
+The window (`sound.rs`) takes them after each run and, at 1x, plays them
+through the computer's default sound output with cpal. They are resampled
+to the sound card's rate by straight-line steps between samples, centred
+on zero and passed through a high pass at about 20 Hz, as the capacitor in
+front of a real speaker would, so a cone left pushed out is silence rather
+than a held offset. At most about 0.12 s waits for the card; past that the
+oldest is dropped so sound keeps up with the picture, and when the queue
+runs dry the output fades to silence rather than stopping with a click.
+At other speeds, and when paused or turned off, the samples are let go.
+Without a sound output the window says so in its status line and runs
+silent.

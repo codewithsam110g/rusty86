@@ -18,7 +18,8 @@ It is heading for two things:
   operations), undefined opcodes and undefined flags included.
 - **Disassembler.** NASM syntax, including the undocumented opcodes.
 - **Command line.** Runs and steps through .COM programs on a small DOS
-  stand-in.
+  stand-in. The debugger and teaching prompts keep a history, brought back
+  with the up arrow.
 - **Beyond the test set.** Wait states, INTR with its INTA cycles, NMI, the
   single-step trap, HLT, WAIT and interrupted REP strings have their own
   tests of what runs and where execution resumes. How many clocks an
@@ -33,16 +34,16 @@ It is heading for two things:
   controller with disk images. Refresh and floppy DMA take the bus from the
   CPU with the XT's wait states, and CGA memory makes the CPU wait for the
   card's own memory cycle. With the open-source GLaBIOS it passes every
-  power-on self test and boots from a floppy image.
+  power-on self test and boots from a floppy image, and FreeDOS 1.3 boots
+  from its floppy to the `A:\>` prompt and runs commands there.
 - **The PC in a window.** `rusty86-pc` shows the CGA text screen with its
   colours, blinking and cursor, and the 320x200 and 640x200 graphics modes
   with their palettes; it takes keys as the XT keyboard sends them, and
   runs in real time or at a multiple of it.
-- **Sound and save states.** The speaker is turned into samples (`rusty86 pc
-  --wav OUT` writes them to a file); the window does not play them yet. The
+- **Sound and save states.** The speaker is turned into samples, which the
+  window plays at real time and `rusty86 pc --wav OUT` writes to a file. The
   window can save the whole PC's state and go back to it, kept in memory.
-- **Not yet:** a DOS boot checked end to end, sound from the window, save
-  states in files, guided walkthroughs and a web build of the teaching mode.
+- **Not yet:** save states in files, guided walkthroughs and a web build of the teaching mode.
   See
   [docs/workflow-proposal.md](docs/workflow-proposal.md) for the plan.
 
@@ -50,12 +51,12 @@ It is heading for two things:
 
 Rust 1.100 or later. The window (`rusty86-gui`) uses
 [gpui](https://github.com/zed-industries/gpui); on Linux it needs the X11
-and Wayland development libraries:
+and Wayland development libraries, and ALSA's for sound:
 
 ```sh
 # Debian and Ubuntu
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-    libwayland-dev libfreetype-dev libfontconfig-dev
+    libwayland-dev libfreetype-dev libfontconfig-dev libasound2-dev
 ```
 
 To build only the command-line tools, which need nothing beyond Rust:
@@ -93,10 +94,16 @@ target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 target/release/rusty86 pc --bios roms/GLABIOS_0.4.2_8T.ROM --seconds 8 --wav beep.wav
 
 # The PC in a window. Keys go to the PC; the buttons set the speed, pause,
-# power cycle it, and save and load its state. --writable saves what the PC
-# writes back to the image.
+# power cycle it, turn the sound off, and save and load its state. Sound
+# plays at 1x. --writable saves what the PC writes back to the image.
 target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img
 target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disk.img --writable --speed 2
+
+# FreeDOS 1.3. It reads its floppy at the XT's speed, so give it a minute;
+# --speed 0 is quicker. Its installer starts by itself: pick a language,
+# then answer No to get to the A:\> prompt.
+scripts/fetch-freedos.sh
+target/release/rusty86-pc --bios roms/GLABIOS_0.4.2_8T.ROM --floppy disks/freedos-1.3-720k.img
 
 # Disassemble.
 target/release/rusty86 disasm program.com
@@ -116,7 +123,10 @@ the emulated PC instead.
 
 No BIOS or DOS images are in this repository. `scripts/fetch-glabios.sh`
 downloads a pinned release of [GLaBIOS](https://github.com/640-KB/GLaBIOS)
-(GPLv3) into `roms/` and checks its hash.
+(GPLv3) into `roms/` and checks its hash. `scripts/fetch-freedos.sh`
+downloads the official [FreeDOS](https://www.freedos.org) 1.3 floppy
+edition, checks it against FreeDOS's published checksum and keeps the 720 KB
+boot disk in `disks/`.
 
 ## Layout
 
